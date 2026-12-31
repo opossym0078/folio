@@ -1196,8 +1196,14 @@ export async function translateText(text, from = 'en', to = 'ru') {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Public: explainWordWithAI(word, sentence, settings = getSettings())
+// 3. Public: explainWordWithAI & testAiConnection (Gemini fallback chain + OpenAI)
 // ---------------------------------------------------------------------------
+
+export const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemma-4-31b-it',
+];
 
 function extractJsonObject(rawText) {
   const s = String(rawText || '').trim();
@@ -1218,7 +1224,7 @@ function extractJsonObject(rawText) {
   }
 }
 
-function normalizeAiPayload(obj) {
+function normalizeAiPayload(obj, fallbackModel = '') {
   const examples = Array.isArray(obj?.examples)
     ? obj.examples
         .filter((e) => e && (e.en || e.ru))
@@ -1229,11 +1235,14 @@ function normalizeAiPayload(obj) {
         }))
     : [];
 
+  const modelUsed = String(obj?.modelUsed || fallbackModel || '').trim();
+
   return {
     contextualMeaning: String(obj?.contextualMeaning || '').trim(),
     grammarInSentence: String(obj?.grammarInSentence || '').trim(),
     nuance: String(obj?.nuance || '').trim(),
     examples,
+    ...(modelUsed ? { modelUsed } : {}),
   };
 }
 
@@ -1256,15 +1265,37 @@ function buildAiPrompt(word, sentence) {
   ].join('\n');
 }
 
+function formatErrorReason(err) {
+  if (!err) return 'неизвестная ошибка';
+  if (err.name === 'AbortError') return 'таймаут запроса';
+  if (err.status) return `HTTP ${err.status}`;
+  return err.message || 'ошибка сети';
+}
+
 async function callGeminiDirect(word, sentence, apiKey, customModel) {
   const prompt = buildAiPrompt(word, sentence);
-  const modelsToTry = customModel
-    ? [customModel]
-    : ['gemini-2.0-flash', 'gemini-2.5-flash'];
+  const rawModels = customModel
+    ? [customModel, ...GEMINI_FALLBACK_MODELS]
+    : [...GEMINI_FALLBACK_MODELS];
 
-  let lastErr = null;
+  const modelsToTry = [];
+  for (const m of rawModels) {
+    const trimmed = String(m || '').trim();
+    if (trimmed && !modelsToTry.includes(trimmed)) {
+      modelsToTry.push(trimmed);
+    }
+  }
+
+  const errors = [];
+
   for (const model of modelsToTry) {
+    const isGemma = /^gemma-/i.test(model);
+    const generationConfig = isGemma
+      ? { temperature: 0.3 }
+      : { temperature: 0.3, responseMimeType: 'application/json' };
+    const timeoutMs = isGemma ? 16000 : 12000;
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
     try {
       const data = await fetchJsonWithTimeout(
         url,
@@ -1273,37 +1304,44 @@ async function callGeminiDirect(word, sentence, apiKey, customModel) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.3,
-              responseMimeType: 'application/json',
-            },
+            generationConfig,
           }),
         },
-        15000
+        timeoutMs
       );
-      const text = data?.candidates?.[0]?.content?.parts
-        ?.map((p) => p?.text || '')
+
+      const parts = Array.isArray(data?.candidates?.[0]?.content?.parts)
+        ? data.candidates[0].content.parts
+        : [];
+      const text = parts
+        .filter((p) => !p?.thought && typeof p?.text === 'string')
+        .map((p) => p.text)
         .join('')
         .trim();
-      return normalizeAiPayload(extractJsonObject(text));
+
+      const parsed = normalizeAiPayload(extractJsonObject(text), model);
+      if (!parsed.contextualMeaning && !parsed.grammarInSentence) {
+        throw new Error('Пустой разбор от модели');
+      }
+      return { ...parsed, modelUsed: model };
     } catch (err) {
-      lastErr = err;
-      if (err?.status === 404 && !customModel) continue;
-      break;
+      if (err?.status === 401 || err?.status === 403) {
+        throw new Error(
+          `Gemini отклонил API-ключ (HTTP ${err.status}). Проверьте корректность ключа в настройках.`
+        );
+      }
+      errors.push({ model, reason: formatErrorReason(err) });
+      // Continue to next fallback model on 429, 5xx, 404, 400, timeout, network, or parse error
     }
   }
 
-  if (lastErr?.status === 400 || lastErr?.status === 401 || lastErr?.status === 403) {
-    throw new Error('Gemini отклонил запрос: проверьте корректность API-ключа в настройках.');
-  }
-  if (lastErr?.status === 429) {
-    throw new Error('Превышен лимит запросов Gemini API. Попробуйте чуть позже.');
-  }
-  throw new Error(`Ошибка Gemini API: ${lastErr?.message || 'нет соединения'}`);
+  const last = errors[errors.length - 1];
+  const lastSummary = last ? `${last.model}: ${last.reason}` : 'нет ответа';
+  throw new Error(`Все модели Gemini вернули ошибку (последняя: ${lastSummary}).`);
 }
 
 async function callOpenAIDirect(word, sentence, apiKey, customModel) {
-  const model = customModel || 'gpt-4o-mini';
+  const model = String(customModel || '').trim() || 'gpt-4o-mini';
   const prompt = buildAiPrompt(word, sentence);
   try {
     const data = await fetchJsonWithTimeout(
@@ -1330,7 +1368,11 @@ async function callOpenAIDirect(word, sentence, apiKey, customModel) {
       15000
     );
     const text = data?.choices?.[0]?.message?.content || '';
-    return normalizeAiPayload(extractJsonObject(text));
+    const parsed = normalizeAiPayload(extractJsonObject(text), data?.model || model);
+    if (!parsed.contextualMeaning && !parsed.grammarInSentence) {
+      throw new Error('OpenAI вернул пустой ответ.');
+    }
+    return { ...parsed, modelUsed: data?.model || model };
   } catch (err) {
     if (err?.status === 401 || err?.status === 403) {
       throw new Error('OpenAI отклонил запрос: проверьте корректность API-ключа в настройках.');
@@ -1342,31 +1384,7 @@ async function callOpenAIDirect(word, sentence, apiKey, customModel) {
   }
 }
 
-export async function explainWordWithAI(word, sentence = '', settings = getSettings()) {
-  const cfg = settings || getSettings();
-  const provider = String(cfg?.aiProvider || 'none').toLowerCase();
-  const apiKey = String(cfg?.aiApiKey || '').trim();
-  const model = String(cfg?.aiModel || '').trim();
-
-  if (!apiKey || provider === 'none') {
-    throw new Error(
-      'AI-объяснение не настроено. Выберите провайдера (Gemini или OpenAI) и укажите ваш API-ключ в настройках.'
-    );
-  }
-
-  const clean = normalizeWord(word) || String(word || '').trim();
-  const safeSentence = String(sentence || '').trim();
-  const cacheKey = `ai:${provider}:${model || 'default'}:${clean}:${fastHash(safeSentence)}`;
-
-  try {
-    const cached = await getCachedLookup(cacheKey);
-    if (cached && cached.contextualMeaning) {
-      return cached;
-    }
-  } catch {
-    // Non-fatal
-  }
-
+async function runAiExplainRequest(clean, safeSentence, { provider, apiKey, model, backendAiAvailable }) {
   let result = null;
 
   if (isBackendOnline()) {
@@ -1384,13 +1402,19 @@ export async function explainWordWithAI(word, sentence = '', settings = getSetti
             model,
           }),
         },
-        16000
+        20000
       );
       if (serverRes && (serverRes.contextualMeaning || serverRes.grammarInSentence)) {
-        result = normalizeAiPayload(serverRes);
+        result = normalizeAiPayload(serverRes, serverRes.modelUsed || model || '');
       }
-    } catch {
-      // Fall back to direct browser call
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 403) {
+        throw new Error('AI-провайдер отклонил API-ключ (401/403). Проверьте ключ в настройках.');
+      }
+      if (!apiKey && backendAiAvailable) {
+        throw new Error(`Локальный сервер AI вернул ошибку: ${formatErrorReason(err)}.`);
+      }
+      // Fall back to direct browser call when user has a client API key
     }
   }
 
@@ -1404,7 +1428,44 @@ export async function explainWordWithAI(word, sentence = '', settings = getSetti
     }
   }
 
-  if (result && result.contextualMeaning) {
+  return result;
+}
+
+export async function explainWordWithAI(word, sentence = '', settings = getSettings()) {
+  const cfg = settings || getSettings();
+  const rawProvider = String(cfg?.aiProvider || 'none').toLowerCase();
+  const apiKey = String(cfg?.aiApiKey || '').trim();
+  const model = String(cfg?.aiModel || '').trim();
+  const backendAiAvailable = Boolean(isBackendOnline() && getBackendFeatures()?.ai);
+  const provider = rawProvider !== 'none' ? rawProvider : (backendAiAvailable ? 'gemini' : 'none');
+
+  if (provider === 'none' || (!apiKey && !(backendAiAvailable && provider === 'gemini'))) {
+    throw new Error(
+      'AI-объяснение не настроено. Выберите провайдера (Gemini или OpenAI) и укажите ваш API-ключ в настройках.'
+    );
+  }
+
+  const clean = normalizeWord(word) || String(word || '').trim();
+  const safeSentence = String(sentence || '').trim();
+  const cacheKey = `ai:${provider}:${model || 'auto-chain'}:${clean}:${fastHash(safeSentence)}`;
+
+  try {
+    const cached = await getCachedLookup(cacheKey);
+    if (cached && cached.contextualMeaning) {
+      return cached;
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  const result = await runAiExplainRequest(clean, safeSentence, {
+    provider,
+    apiKey,
+    model,
+    backendAiAvailable,
+  });
+
+  if (result && (result.contextualMeaning || result.grammarInSentence)) {
     try {
       await setCachedLookup(cacheKey, result);
     } catch {
@@ -1413,4 +1474,34 @@ export async function explainWordWithAI(word, sentence = '', settings = getSetti
   }
 
   return result;
+}
+
+/**
+ * Lightweight live AI connectivity test (bypasses cache).
+ * Returns { ok: true, modelUsed, sample } or throws a clear Russian error.
+ */
+export async function testAiConnection(settings = getSettings()) {
+  const cfg = settings || getSettings();
+  const rawProvider = String(cfg?.aiProvider || 'none').toLowerCase();
+  const apiKey = String(cfg?.aiApiKey || '').trim();
+  const model = String(cfg?.aiModel || '').trim();
+  const backendAiAvailable = Boolean(isBackendOnline() && getBackendFeatures()?.ai);
+  const provider = rawProvider !== 'none' ? rawProvider : (backendAiAvailable ? 'gemini' : 'none');
+
+  if (provider === 'none' || (!apiKey && !(backendAiAvailable && provider === 'gemini'))) {
+    throw new Error('Укажите провайдера (Gemini или OpenAI) и API-ключ, затем повторите проверку.');
+  }
+
+  const result = await runAiExplainRequest('stood', 'She stood by the window.', {
+    provider,
+    apiKey,
+    model,
+    backendAiAvailable,
+  });
+
+  return {
+    ok: true,
+    modelUsed: result.modelUsed || model || (provider === 'openai' ? 'gpt-4o-mini' : GEMINI_FALLBACK_MODELS[0]),
+    sample: result.contextualMeaning || result.grammarInSentence || '',
+  };
 }

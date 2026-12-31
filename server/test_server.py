@@ -525,9 +525,89 @@ class TestDictionaryAndTTS(unittest.TestCase):
 
         g, o = asyncio.run(run())
         self.assertEqual(g["contextualMeaning"], "ушла домой")
+        self.assertEqual(g["modelUsed"], dictionary.GEMINI_FALLBACK_MODELS[0])
         self.assertEqual(len(g["examples"]), 1)
         self.assertEqual(o["contextualMeaning"], "пошла")
+        self.assertEqual(o["modelUsed"], "gpt-4o-mini")
         self.assertEqual(o["examples"][0]["en"], "He went away.")
+
+    def test_ai_explain_gemini_fallback_chain_and_auth_stop(self) -> None:
+        attempts: list[tuple[str, dict]] = []
+
+        def fallback_transport(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            body = json.loads(request.content.decode("utf-8"))
+            attempts.append((url, body))
+            if "gemini-3.5-flash-lite" in url:
+                return httpx.Response(429, json={"error": {"message": "Rate limit"}})
+            if "gemini-3.1-flash-lite" in url:
+                return httpx.Response(503, json={"error": {"message": "Overloaded"}})
+            if "gemma-4-31b-it" in url:
+                ai_json = json.dumps(
+                    {
+                        "contextualMeaning": "стояла у окна",
+                        "grammarInSentence": "Past Simple (V2) от глагола stand",
+                        "nuance": "нейтральное повествование",
+                        "examples": [{"en": "He stood still.", "ru": "Он стоял неподвижно."}],
+                    },
+                    ensure_ascii=False,
+                )
+                return httpx.Response(
+                    200,
+                    json={
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {"thought": True, "text": "Internal reasoning that must be ignored."},
+                                        {"text": f"```json\n{ai_json}\n```"},
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(404)
+
+        async def run_fallback() -> dict:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(fallback_transport)) as client:
+                return await dictionary.ai_explain(
+                    "stood",
+                    "She stood by the window.",
+                    "gemini",
+                    "test-dummy-key",
+                    client=client,
+                )
+
+        res = asyncio.run(run_fallback())
+        self.assertEqual(res["modelUsed"], "gemma-4-31b-it")
+        self.assertEqual(res["contextualMeaning"], "стояла у окна")
+        self.assertEqual(len(attempts), 3)
+        # First two (Gemini) include responseMimeType; third (Gemma) omits responseMimeType
+        self.assertEqual(attempts[0][1]["generationConfig"].get("responseMimeType"), "application/json")
+        self.assertEqual(attempts[1][1]["generationConfig"].get("responseMimeType"), "application/json")
+        self.assertNotIn("responseMimeType", attempts[2][1]["generationConfig"])
+
+        # Auth error (401/403) must stop immediately without retrying fallback models
+        auth_attempts: list[str] = []
+
+        def auth_fail_transport(request: httpx.Request) -> httpx.Response:
+            auth_attempts.append(str(request.url))
+            return httpx.Response(403, json={"error": {"message": "Forbidden"}})
+
+        async def run_auth_fail() -> None:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(auth_fail_transport)) as client:
+                await dictionary.ai_explain("stood", "She stood.", "gemini", "bad-dummy-key", client=client)
+
+        with self.assertRaises(dictionary.AIProviderError) as ctx:
+            asyncio.run(run_auth_fail())
+        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertEqual(len(auth_attempts), 1)
+
+        # Verify local .env reader helper without mutating real env
+        env_file = Path(self._tmpdir.name) / ".env"
+        env_file.write_text("# comment\nGEMINI_API_KEY=\"dummy_local_env_val\"\n", encoding="utf-8")
+        self.assertEqual(dictionary._read_env_file_key(env_file, "GEMINI_API_KEY"), "dummy_local_env_val")
 
     def test_tts_rate_and_cache(self) -> None:
         self.assertEqual(tts.format_rate(0.6), "-40%")
@@ -582,6 +662,8 @@ class TestFastAPIRoutes(unittest.TestCase):
         self.assertEqual(body["version"], "1.0.0")
         self.assertTrue(body["features"]["parse"])
         self.assertTrue(body["features"]["lookup"])
+        self.assertIn("ai", body["features"])
+        self.assertIsInstance(body["features"]["ai"], bool)
         self.assertEqual(resp.headers.get("access-control-allow-origin"), "*")
 
     def test_parse_endpoint_all_formats(self) -> None:

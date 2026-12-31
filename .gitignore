@@ -13,6 +13,12 @@ server/cache.db-wal
 server/cache.db-shm
 server/tts_cache/
 
+# Local secrets / env files (never commit!)
+.env
+.env.local
+server/.env
+server/.env.local
+
 # Build / deploy output
 _site/
 

@@ -34,9 +34,58 @@ GEMINI_URL_TMPL = (
 )
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 
+GEMINI_FALLBACK_MODELS: list[str] = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemma-4-31b-it",
+]
+
 CACHE_TTL_SECONDS = 30 * 24 * 3600  # 30 days
 HTTP_TIMEOUT = 8.0
 AI_HTTP_TIMEOUT = 25.0
+GEMINI_ATTEMPT_TIMEOUT = 12.0
+GEMMA_ATTEMPT_TIMEOUT = 16.0
+
+
+def _read_env_file_key(env_path: Path, key_name: str) -> str:
+    """Parse KEY=VALUE from a local gitignored .env file using stdlib only."""
+    try:
+        if not env_path.is_file():
+            return ""
+        for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip() != key_name:
+                continue
+            val = v.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1].strip()
+            else:
+                val = val.split(" #", 1)[0].strip()
+            if val:
+                return val
+    except OSError:
+        return ""
+    return ""
+
+
+def get_server_gemini_key() -> str:
+    """Resolve optional local GEMINI_API_KEY from environment or gitignored .env files."""
+    env_val = os.environ.get("GEMINI_API_KEY", "").strip()
+    if env_val:
+        return env_val
+    server_dir = Path(__file__).resolve().parent
+    for candidate in (server_dir / ".env", server_dir.parent / ".env"):
+        found = _read_env_file_key(candidate, "GEMINI_API_KEY")
+        if found:
+            return found
+    return ""
 
 POS_RU_MAP: dict[str, str] = {
     "noun": "существительное",
@@ -804,7 +853,15 @@ def _parse_json_response(raw_text: str) -> dict[str, Any]:
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
-    data = json.loads(cleaned)
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        # Gemma or models without strict JSON MIME may wrap JSON in prose/fences
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start == -1 or end <= start:
+            raise
+        data = json.loads(cleaned[start : end + 1])
     if not isinstance(data, dict):
         raise ValueError("AI response is not a JSON object.")
     examples_out: list[dict[str, str]] = []
@@ -828,12 +885,12 @@ async def ai_explain(
     word: str,
     sentence: str,
     provider: str,
-    api_key: str,
+    api_key: str = "",
     model: str = "",
     *,
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Explain an English word in book context via Gemini or OpenAI."""
+    """Explain an English word in book context via Gemini (fallback chain) or OpenAI."""
     word = word.strip()
     sentence = sentence.strip()
     provider = (provider or "").strip().lower()
@@ -845,6 +902,8 @@ async def ai_explain(
         raise AIProviderError(
             "Unsupported AI provider. Use 'gemini' or 'openai'.", status_code=400
         )
+    if provider == "gemini" and not api_key:
+        api_key = get_server_gemini_key()
     if not api_key:
         raise AIProviderError("API key is required.", status_code=400)
 
@@ -870,28 +929,73 @@ async def ai_explain(
 
     try:
         if provider == "gemini":
-            chosen_model = model.strip() or "gemini-2.0-flash"
-            url = GEMINI_URL_TMPL.format(model=chosen_model)
-            payload = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "responseMimeType": "application/json",
-                    "temperature": 0.3,
-                },
-            }
-            resp = await client.post(url, params={"key": api_key}, json=payload)
-            if resp.status_code >= 400:
-                raise AIProviderError(
-                    f"Gemini API error ({resp.status_code}): {resp.text[:240]}",
-                    status_code=502 if resp.status_code >= 500 else resp.status_code,
-                )
-            body = resp.json()
-            candidates = body.get("candidates") or []
-            if not candidates:
-                raise AIProviderError("Gemini returned no candidates.", status_code=502)
-            parts = (candidates[0].get("content") or {}).get("parts") or []
-            raw_text = "".join(str(p.get("text") or "") for p in parts)
-            return _parse_json_response(raw_text)
+            custom_model = model.strip()
+            models_to_try: list[str] = []
+            for candidate in ([custom_model] if custom_model else []) + list(GEMINI_FALLBACK_MODELS):
+                if candidate and candidate not in models_to_try:
+                    models_to_try.append(candidate)
+
+            errors: list[str] = []
+            for chosen_model in models_to_try:
+                is_gemma = chosen_model.lower().startswith("gemma-")
+                gen_config: dict[str, Any] = {"temperature": 0.3}
+                if not is_gemma:
+                    gen_config["responseMimeType"] = "application/json"
+
+                url = GEMINI_URL_TMPL.format(model=chosen_model)
+                payload = {
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": gen_config,
+                }
+                attempt_timeout = GEMMA_ATTEMPT_TIMEOUT if is_gemma else GEMINI_ATTEMPT_TIMEOUT
+
+                try:
+                    resp = await client.post(
+                        url,
+                        params={"key": api_key},
+                        json=payload,
+                        timeout=attempt_timeout,
+                    )
+                except Exception as exc:
+                    errors.append(f"{chosen_model}: {exc}")
+                    continue
+
+                if resp.status_code in (401, 403):
+                    raise AIProviderError(
+                        f"Gemini API authorization error ({resp.status_code}): check your API key.",
+                        status_code=resp.status_code,
+                    )
+
+                if resp.status_code >= 400:
+                    errors.append(f"{chosen_model}: HTTP {resp.status_code}")
+                    continue
+
+                try:
+                    body = resp.json()
+                    candidates = body.get("candidates") or []
+                    if not candidates:
+                        raise ValueError("no candidates returned")
+                    parts = (candidates[0].get("content") or {}).get("parts") or []
+                    raw_text = "".join(
+                        str(p.get("text") or "")
+                        for p in parts
+                        if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str)
+                    ).strip()
+                    if not raw_text:
+                        raise ValueError("empty response text")
+                    parsed = _parse_json_response(raw_text)
+                    if not parsed["contextualMeaning"] and not parsed["grammarInSentence"]:
+                        raise ValueError("missing explanation fields")
+                    parsed["modelUsed"] = chosen_model
+                    return parsed
+                except Exception as exc:
+                    errors.append(f"{chosen_model}: parse error ({exc})")
+                    continue
+
+            raise AIProviderError(
+                f"All Gemini models failed ({'; '.join(errors[-3:])})",
+                status_code=502,
+            )
 
         # OpenAI
         chosen_model = model.strip() or "gpt-4o-mini"
@@ -922,7 +1026,9 @@ async def ai_explain(
         if not choices:
             raise AIProviderError("OpenAI returned no choices.", status_code=502)
         raw_text = str((choices[0].get("message") or {}).get("content") or "")
-        return _parse_json_response(raw_text)
+        parsed = _parse_json_response(raw_text)
+        parsed["modelUsed"] = chosen_model
+        return parsed
     except AIProviderError:
         raise
     except Exception as exc:

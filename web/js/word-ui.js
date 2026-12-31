@@ -11,7 +11,7 @@
  *    for Personal Vocabulary & clickable synonym inspection.
  */
 
-import { getSettings } from './config.js';
+import { getSettings, isBackendOnline, getBackendFeatures } from './config.js';
 import {
   getVocabByLemma,
   saveVocabItem,
@@ -1017,9 +1017,17 @@ function renderPhrasalAndSynonymsTabHTML(data) {
   return parts.join('');
 }
 
+function hasAiConfigured(settings = getSettings()) {
+  const hasLocalKey = Boolean(
+    settings.aiProvider && settings.aiProvider !== 'none' && settings.aiApiKey
+  );
+  const hasServerKey = Boolean(isBackendOnline() && getBackendFeatures()?.ai);
+  return hasLocalKey || hasServerKey;
+}
+
 function renderAiTabHTML() {
   const settings = getSettings();
-  const hasAi = settings.aiProvider && settings.aiProvider !== 'none' && Boolean(settings.aiApiKey);
+  const hasAi = hasAiConfigured(settings);
 
   if (!hasAi) {
     return `
@@ -1098,6 +1106,11 @@ function renderAiTabHTML() {
           ${aiExamples.map((ex) => renderExampleCardHTML(ex.en, ex.ru)).join('')}
         </div>
       ` : ''}
+      ${ai.modelUsed ? `
+        <div style="padding-top: 8px; border-top: 1px solid var(--border-subtle); font-size: 11.5px; color: var(--ink-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+          <span>Модель: <code style="font-family: var(--font-mono); font-size: 11px;">${escapeHtml(ai.modelUsed)}</code></span>
+        </div>
+      ` : ''}
     </div>
   `;
 }
@@ -1147,8 +1160,7 @@ function bindPopoverEvents(popover) {
         );
         updateExpandedBodyOnly();
         if (activeTab === 'ai') {
-          const s = getSettings();
-          if (s.aiProvider !== 'none' && s.aiApiKey && aiState.forWord !== currentContext.word && !aiState.loading) {
+          if (hasAiConfigured() && aiState.forWord !== currentContext.word && !aiState.loading) {
             runAiExplanation();
           }
         }

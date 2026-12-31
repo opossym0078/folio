@@ -74,7 +74,7 @@ class AIExplainRequest(BaseModel):
     word: str = Field(..., min_length=1, max_length=120)
     sentence: str = Field(default="", max_length=2000)
     provider: str = Field(..., min_length=1)
-    api_key: str = Field(..., alias="apiKey", min_length=1)
+    api_key: str = Field(default="", alias="apiKey")
     model: str = Field(default="")
 
 
@@ -92,6 +92,7 @@ async def health() -> dict[str, Any]:
             "tts": tts.is_tts_available(),
             "parse": True,
             "lookup": True,
+            "ai": bool(dictionary.get_server_gemini_key()),
         },
     }
 

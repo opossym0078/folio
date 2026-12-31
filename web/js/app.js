@@ -30,7 +30,11 @@ import {
   disconnectLexiLab,
   syncAllToLexiLab,
 } from './lexilab-sync.js';
-import { preloadQuickDict } from './translate-api.js';
+import {
+  preloadQuickDict,
+  GEMINI_FALLBACK_MODELS,
+  testAiConnection,
+} from './translate-api.js';
 import { preloadVoices, speakWord } from './tts.js';
 import { renderLibraryView, renderUploadView } from './library-view.js';
 import { openBookInReader, closeReaderView } from './reader-view.js';
@@ -636,8 +640,15 @@ function renderSettingsPaneHTML(tab) {
   // Tab 4: 'advanced' (AI & Server)
   const online = isBackendOnline();
   const features = getBackendFeatures();
-  const showAiFields = s.aiProvider && s.aiProvider !== 'none';
+  const serverHasAiKey = Boolean(online && features?.ai);
+  const showAiFields = (s.aiProvider && s.aiProvider !== 'none') || serverHasAiKey;
+  const isGeminiSelected = s.aiProvider === 'gemini' || (s.aiProvider === 'none' && serverHasAiKey);
   const buildInfo = `Folio v${APP_VERSION}${BUILD_NUMBER > 0 ? ` (сборка #${BUILD_NUMBER})` : ''}`;
+  const modelPlaceholder =
+    s.aiProvider === 'openai'
+      ? 'gpt-4o-mini'
+      : 'Авто-цепочка: gemini-3.5-flash-lite → 3.1 → gemma-4';
+  const fallbackChainHint = `Резервная цепочка при ошибках/лимитах: Gemini 3.5 Flash Lite → Gemini 3.1 Flash Lite → Gemma 4 31B (${GEMINI_FALLBACK_MODELS.join(' → ')})`;
 
   return `
     <div class="settings-pane__header">
@@ -647,6 +658,12 @@ function renderSettingsPaneHTML(tab) {
 
     <div class="settings-card">
       <div class="settings-card__title">AI-разбор в контексте (опционально)</div>
+
+      ${serverHasAiKey ? `
+        <div class="setting-hint" style="margin-top: -4px; color: var(--sage); font-weight: 600;">
+          ✓ На локальном сервере уже задан ключ Gemini
+        </div>
+      ` : ''}
 
       <div class="setting-row setting-row--stack">
         <label class="setting-label" for="set-ai-provider">AI-провайдер</label>
@@ -660,16 +677,26 @@ function renderSettingsPaneHTML(tab) {
       <div id="settings-ai-fields" ${showAiFields ? '' : 'hidden'}>
         <div class="setting-row setting-row--stack" style="margin-bottom: 10px;">
           <label class="setting-label" for="set-ai-key">API-ключ</label>
-          <input id="set-ai-key" class="setting-input" type="password" autocomplete="off"
-            placeholder="Вставьте API-ключ (хранится локально)"
-            value="${escapeAttr(s.aiApiKey || '')}">
+          <div class="setting-inline-row">
+            <input id="set-ai-key" class="setting-input" type="password" autocomplete="off"
+              placeholder="Вставьте API-ключ (хранится только локально)"
+              value="${escapeAttr(s.aiApiKey || '')}">
+            <button type="button" id="btn-test-ai" class="btn btn--secondary btn--sm">Проверить AI</button>
+          </div>
+          <div class="setting-hint">
+            Ключ хранится только локально в вашем браузере (<code>localStorage</code>) и никогда не отправляется на GitHub.
+          </div>
+          <div class="setting-hint" id="settings-ai-test-status" hidden></div>
         </div>
 
         <div class="setting-row setting-row--stack">
           <label class="setting-label" for="set-ai-model">Модель (необязательно)</label>
           <input id="set-ai-model" class="setting-input" type="text"
-            placeholder="${s.aiProvider === 'openai' ? 'gpt-4o-mini' : 'gemini-2.0-flash'}"
+            placeholder="${escapeAttr(modelPlaceholder)}"
             value="${escapeAttr(s.aiModel || '')}">
+          <div class="setting-hint" id="settings-ai-chain-hint" ${isGeminiSelected ? '' : 'hidden'}>
+            ${escapeHtml(fallbackChainHint)}
+          </div>
         </div>
       </div>
     </div>
@@ -856,24 +883,80 @@ function bindSettingsPaneEvents(pane, modal) {
   // AI & Server tab
   const aiProviderSelect = pane.querySelector('#set-ai-provider');
   const aiFieldsWrap = pane.querySelector('#settings-ai-fields');
+  const aiKeyInput = pane.querySelector('#set-ai-key');
   const aiModelInput = pane.querySelector('#set-ai-model');
+  const aiChainHint = pane.querySelector('#settings-ai-chain-hint');
+  const aiTestBtn = pane.querySelector('#btn-test-ai');
+  const aiTestStatus = pane.querySelector('#settings-ai-test-status');
 
   aiProviderSelect?.addEventListener('change', () => {
     const aiProvider = aiProviderSelect.value;
     saveSettings({ aiProvider });
-    if (aiFieldsWrap) aiFieldsWrap.hidden = aiProvider === 'none';
+    const serverAi = Boolean(isBackendOnline() && getBackendFeatures()?.ai);
+    if (aiFieldsWrap) aiFieldsWrap.hidden = aiProvider === 'none' && !serverAi;
     if (aiModelInput) {
       aiModelInput.placeholder =
-        aiProvider === 'openai' ? 'gpt-4o-mini' : 'gemini-2.0-flash';
+        aiProvider === 'openai'
+          ? 'gpt-4o-mini'
+          : 'Авто-цепочка: gemini-3.5-flash-lite → 3.1 → gemma-4';
+    }
+    if (aiChainHint) {
+      aiChainHint.hidden = aiProvider !== 'gemini' && !(aiProvider === 'none' && serverAi);
     }
   });
 
-  pane.querySelector('#set-ai-key')?.addEventListener('change', (e) => {
+  aiKeyInput?.addEventListener('change', (e) => {
     saveSettings({ aiApiKey: e.target.value.trim() });
   });
 
-  pane.querySelector('#set-ai-model')?.addEventListener('change', (e) => {
+  aiModelInput?.addEventListener('change', (e) => {
     saveSettings({ aiModel: e.target.value.trim() });
+  });
+
+  aiTestBtn?.addEventListener('click', async () => {
+    // Persist latest typed inputs before testing
+    const providerVal = aiProviderSelect?.value || getSettings().aiProvider;
+    const keyVal = aiKeyInput?.value.trim() || '';
+    const modelVal = aiModelInput?.value.trim() || '';
+    const updated = saveSettings({
+      aiProvider: providerVal === 'none' && keyVal ? 'gemini' : providerVal,
+      aiApiKey: keyVal,
+      aiModel: modelVal,
+    });
+    if (aiProviderSelect && updated.aiProvider !== aiProviderSelect.value) {
+      aiProviderSelect.value = updated.aiProvider;
+    }
+
+    aiTestBtn.disabled = true;
+    const prevLabel = aiTestBtn.textContent;
+    aiTestBtn.textContent = 'Проверка...';
+    if (aiTestStatus) {
+      aiTestStatus.hidden = false;
+      aiTestStatus.style.color = 'var(--ink-muted)';
+      aiTestStatus.textContent = 'Отправляем тестовый запрос...';
+    }
+
+    try {
+      const res = await testAiConnection(updated);
+      const modelLabel = res?.modelUsed || 'AI';
+      if (aiTestStatus) {
+        aiTestStatus.hidden = false;
+        aiTestStatus.style.color = 'var(--sage)';
+        aiTestStatus.textContent = `✓ Работает · ответила модель ${modelLabel}`;
+      }
+      showToast(`AI работает (${modelLabel})`, 'success');
+    } catch (err) {
+      const msg = err?.message || 'Ошибка проверки AI';
+      if (aiTestStatus) {
+        aiTestStatus.hidden = false;
+        aiTestStatus.style.color = 'var(--danger)';
+        aiTestStatus.textContent = `✕ ${msg}`;
+      }
+      showToast(msg, 'error');
+    } finally {
+      aiTestBtn.disabled = false;
+      aiTestBtn.textContent = prevLabel;
+    }
   });
 
   const serverUrlInput = pane.querySelector('#set-server-url');
@@ -988,6 +1071,42 @@ function escapeAttr(str) {
 }
 
 /* =========================================================================
+ * Private 1-Click Local-Only Hash Key Onboarding (`#gemini=<KEY>`)
+ * ========================================================================= */
+
+function handlePrivateHashSetup() {
+  try {
+    const hash = window.location.hash || '';
+    let rawValue = null;
+    if (hash.startsWith('#gemini=')) {
+      rawValue = hash.slice('#gemini='.length);
+    } else if (hash.startsWith('#ai_key=')) {
+      rawValue = hash.slice('#ai_key='.length);
+    } else {
+      return null;
+    }
+
+    // Immediately wipe hash from URL bar & browser history so key never persists in URL
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+
+    const firstSegment = rawValue.split('&')[0] || '';
+    let decoded = firstSegment;
+    try {
+      decoded = decodeURIComponent(firstSegment);
+    } catch {
+      decoded = firstSegment;
+    }
+    const key = decoded.trim();
+    if (!key) return null;
+
+    saveSettings({ aiProvider: 'gemini', aiApiKey: key });
+    return 'Gemini API подключён локально (резерв: 3.5 Lite → 3.1 Lite → Gemma 4)';
+  } catch {
+    return null;
+  }
+}
+
+/* =========================================================================
  * App Bootstrap
  * ========================================================================= */
 
@@ -995,12 +1114,19 @@ async function bootstrap() {
   if (initialized) return;
   initialized = true;
 
+  // 0. Check private local-only `#gemini=<KEY>` hash import & wipe URL hash immediately
+  const hashSetupToast = handlePrivateHashSetup();
+
   // 1. Apply theme & typography immediately to prevent FOUC
   applySettingsToDocument(getSettings());
 
   // 2. Eagerly warm offline quick dictionary & browser TTS voices (0ms word clicks!)
   preloadQuickDict().catch(() => {});
   preloadVoices();
+
+  if (hashSetupToast) {
+    showToast(hashSetupToast, 'success');
+  }
 
   // 3. Wire header navigation & global chrome
   document.getElementById('brand-home')?.addEventListener('click', () => {
