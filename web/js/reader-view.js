@@ -1729,19 +1729,48 @@ function handleKeyDown(e) {
   if (!active) return;
 
   if (e.key === 'Escape') {
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      return;
+    }
+
+    // 1) Inspect overlay open states in capture phase BEFORE bubble listeners close them
+    const settingsEl = document.getElementById('settings-modal');
+    const wordPopEl = document.getElementById('word-popover');
+    const selBarEl = document.getElementById('selection-bar');
+
+    if ((settingsEl && !settingsEl.hidden) || (wordPopEl && !wordPopEl.hidden)) {
+      // Let app.js / word-ui.js close the active overlay without exiting the book
+      return;
+    }
     if (aaPopoverOpen) {
+      e.preventDefault();
       closeAaPopover();
       return;
     }
     if (tocOpen) {
+      e.preventDefault();
       closeTocDrawer();
       return;
     }
-    hideSelectionBar();
-    const wordPop = document.getElementById('word-popover');
-    if (focusMode && (!wordPop || wordPop.hidden) && document.getElementById('settings-modal')?.hidden) {
-      setFocusMode(false);
+    if (selBarEl && !selBarEl.hidden) {
+      e.preventDefault();
+      hideSelectionBar();
+      window.getSelection()?.removeAllRanges();
+      return;
     }
+
+    // 2) Exit Focus / Zen mode first (restore reading dock)
+    if (focusMode || document.body.classList.contains('is-focus')) {
+      e.preventDefault();
+      setFocusMode(false);
+      return;
+    }
+
+    // 3) Clean reading state with no overlay open -> exit book back to Library
+    e.preventDefault();
+    saveProgressNow();
+    callbacks.onBackToLibrary();
     return;
   }
 
@@ -1812,7 +1841,7 @@ function attachGlobalListeners() {
   window.addEventListener('resize', handleWindowResize, { passive: true });
   window.addEventListener('folio:settings-changed', handleSettingsChanged);
   window.addEventListener('folio:vocab-changed', handleVocabChanged);
-  document.addEventListener('keydown', handleKeyDown);
+  document.addEventListener('keydown', handleKeyDown, true);
   document.addEventListener('mousedown', handleDocumentMouseDown);
   document.addEventListener('selectionchange', handleSelectionChange);
   document.addEventListener('fullscreenchange', handleFullscreenChange);
@@ -1824,7 +1853,7 @@ function detachGlobalListeners() {
   window.removeEventListener('resize', handleWindowResize);
   window.removeEventListener('folio:settings-changed', handleSettingsChanged);
   window.removeEventListener('folio:vocab-changed', handleVocabChanged);
-  document.removeEventListener('keydown', handleKeyDown);
+  document.removeEventListener('keydown', handleKeyDown, true);
   document.removeEventListener('mousedown', handleDocumentMouseDown);
   document.removeEventListener('selectionchange', handleSelectionChange);
   document.removeEventListener('fullscreenchange', handleFullscreenChange);
