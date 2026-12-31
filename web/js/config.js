@@ -1,0 +1,474 @@
+/**
+ * Folio configuration, persisted user settings, backend auto-detection,
+ * and auto-updating Service Worker registration.
+ */
+
+export const APP_VERSION = '1.0.0';
+export const BUILD_NUMBER = 0;
+export const BUNDLE_HASH = 'dev';
+
+const SETTINGS_STORAGE_KEY = 'folio_settings_v1';
+const DEFAULT_LOCAL_SERVER = 'http://127.0.0.1:8765';
+const HEALTH_TIMEOUT_MS = 1500;
+const VERSION_CHECK_TIMEOUT_MS = 4000;
+const VISIBILITY_THROTTLE_MS = 60 * 1000;
+const PERIODIC_UPDATE_MS = 15 * 60 * 1000;
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  theme: 'paper',
+  fontFamily: 'serif',
+  fontSize: 19,
+  lineHeight: 1.75,
+  contentWidth: 700,
+  readingMode: 'scroll',
+  highlightSavedWords: true,
+  autoSpeak: true,
+  accent: 'us',
+  speechRate: 0.95,
+  serverUrl: '',
+  aiProvider: 'none',
+  aiApiKey: '',
+  aiModel: '',
+  lexilabAutoSync: true,
+  lexilabToken: '',
+  lexilabGistId: '',
+  lexilabLastSync: '',
+});
+
+const backendState = {
+  online: false,
+  apiBase: '',
+  version: null,
+  features: {
+    tts: false,
+    parse: false,
+    lookup: false,
+  },
+  checked: false,
+  mode: 'standalone',
+};
+
+let swRegistered = false;
+
+/**
+ * Load persisted user settings merged with defaults.
+ */
+export function getSettings() {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      return { ...DEFAULT_SETTINGS };
+    }
+    return { ...DEFAULT_SETTINGS, ...parsed };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+/**
+ * Persist a partial settings update and broadcast `folio:settings-changed`.
+ */
+export function saveSettings(partial = {}) {
+  const current = getSettings();
+  const next = {
+    ...current,
+    ...(partial && typeof partial === 'object' ? partial : {}),
+  };
+
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota / private-mode write failures.
+  }
+
+  try {
+    window.dispatchEvent(
+      new CustomEvent('folio:settings-changed', { detail: { ...next } })
+    );
+  } catch {
+    // Non-DOM environments.
+  }
+
+  return next;
+}
+
+/**
+ * Current detected backend base URL (without trailing slash), or '' if offline.
+ */
+export function getApiBase() {
+  return backendState.apiBase;
+}
+
+/**
+ * Whether the optional Python FastAPI server is currently reachable.
+ */
+export function isBackendOnline() {
+  return Boolean(backendState.online);
+}
+
+/**
+ * Feature flags reported by `/api/health`.
+ */
+export function getBackendFeatures() {
+  return { ...backendState.features };
+}
+
+function normalizeServerBase(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  let url = rawUrl.trim();
+  if (!url) return '';
+  if (!/^https?:\/\//i.test(url)) {
+    url = `http://${url}`;
+  }
+  url = url.replace(/\/api\/health\/?$/i, '').replace(/\/+$/, '');
+  try {
+    const parsed = new URL(url);
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+async function probeHealthEndpoint(baseUrl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(`${baseUrl}/api/health`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType && !contentType.includes('json') && !contentType.includes('text/plain')) {
+      return null;
+    }
+
+    const data = await response.json();
+    if (!data || data.ok !== true) return null;
+
+    return {
+      apiBase: baseUrl,
+      version: typeof data.version === 'string' ? data.version : APP_VERSION,
+      features: {
+        tts: Boolean(data.features?.tts),
+        parse: Boolean(data.features?.parse),
+        lookup: Boolean(data.features?.lookup),
+      },
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function dispatchBackendStatus() {
+  const snapshot = {
+    online: backendState.online,
+    apiBase: backendState.apiBase,
+    version: backendState.version,
+    features: { ...backendState.features },
+    checked: backendState.checked,
+    mode: backendState.mode,
+  };
+
+  try {
+    window.dispatchEvent(
+      new CustomEvent('folio:backend-status', { detail: snapshot })
+    );
+  } catch {
+    // Ignore non-DOM environment.
+  }
+
+  return snapshot;
+}
+
+/**
+ * Probe same-origin `/api/health`, then `settings.serverUrl`, then
+ * `http://127.0.0.1:8765/api/health` with a 1500ms timeout per probe.
+ * Dispatches `folio:backend-status` and never throws.
+ */
+export async function detectBackend(overrideServerUrl = '') {
+  try {
+    const settings = getSettings();
+    const candidates = [];
+    const seen = new Set();
+
+    const addCandidate = (raw) => {
+      const normalized = normalizeServerBase(raw);
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        candidates.push(normalized);
+      }
+    };
+
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+    ) {
+      addCandidate(window.location.origin);
+    }
+
+    if (overrideServerUrl) {
+      addCandidate(overrideServerUrl);
+    }
+
+    if (settings.serverUrl) {
+      addCandidate(settings.serverUrl);
+    }
+
+    addCandidate(DEFAULT_LOCAL_SERVER);
+
+    for (const candidate of candidates) {
+      const hit = await probeHealthEndpoint(candidate);
+      if (hit) {
+        backendState.online = true;
+        backendState.apiBase = hit.apiBase;
+        backendState.version = hit.version;
+        backendState.features = hit.features;
+        backendState.checked = true;
+        backendState.mode = 'server';
+        return dispatchBackendStatus();
+      }
+    }
+
+    backendState.online = false;
+    backendState.apiBase = '';
+    backendState.version = null;
+    backendState.features = { tts: false, parse: false, lookup: false };
+    backendState.checked = true;
+    backendState.mode = 'standalone';
+    return dispatchBackendStatus();
+  } catch {
+    backendState.online = false;
+    backendState.apiBase = '';
+    backendState.version = null;
+    backendState.features = { tts: false, parse: false, lookup: false };
+    backendState.checked = true;
+    backendState.mode = 'standalone';
+    return dispatchBackendStatus();
+  }
+}
+
+/**
+ * Register `./sw.js` with `updateViaCache: 'none'`, listen for updates and
+ * `SW_ACTIVATED` messages, and dispatch `folio:update-ready` so the UI shows
+ * a clickable reload toast. Gracefully skips on `file://` or unsupported browsers.
+ */
+export async function registerAppServiceWorker() {
+  if (
+    typeof window === 'undefined' ||
+    typeof navigator === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    window.location.protocol === 'file:'
+  ) {
+    return null;
+  }
+
+  if (swRegistered) {
+    try {
+      const existing = await navigator.serviceWorker.getRegistration('./');
+      if (existing) existing.update().catch(() => {});
+      return existing || null;
+    } catch {
+      return null;
+    }
+  }
+
+  swRegistered = true;
+
+  const hadInitialController = Boolean(navigator.serviceWorker.controller);
+  let initialClaimed = hadInitialController;
+  let updateFoundAfterClaim = false;
+  let updateDispatched = false;
+  let latestVersion = APP_VERSION;
+  let latestBuildNumber = null;
+  let lastVisibilityCheckAt = 0;
+
+  const notifyUpdateReady = (version, buildNumber = null) => {
+    if (version) latestVersion = version;
+    if (typeof buildNumber === 'number' && Number.isFinite(buildNumber)) {
+      latestBuildNumber = buildNumber;
+    }
+    if (updateDispatched) return;
+    updateDispatched = true;
+    window.dispatchEvent(
+      new CustomEvent('folio:update-ready', {
+        detail: {
+          version: latestVersion || APP_VERSION,
+          buildNumber: latestBuildNumber,
+        },
+      })
+    );
+  };
+
+  const checkVersionManifest = async (registration) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (typeof window === 'undefined' || window.location.protocol === 'file:') return;
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), VERSION_CHECK_TIMEOUT_MS) : null;
+
+    try {
+      const response = await fetch(`./version.json?t=${Date.now()}`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!response.ok) return;
+
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType && !contentType.includes('json') && !contentType.includes('text/plain')) {
+        return;
+      }
+
+      const data = await response.json();
+      if (!data || typeof data !== 'object') return;
+
+      const remoteBuild =
+        typeof data.buildNumber === 'number' && Number.isFinite(data.buildNumber)
+          ? data.buildNumber
+          : null;
+      const remoteHash = typeof data.bundleHash === 'string' ? data.bundleHash.trim() : '';
+
+      const hasNewerBuild = BUILD_NUMBER > 0 && remoteBuild !== null && remoteBuild > BUILD_NUMBER;
+      const hasNewerHash =
+        BUNDLE_HASH !== 'dev' && Boolean(remoteHash) && remoteHash !== BUNDLE_HASH;
+
+      if (hasNewerBuild || hasNewerHash) {
+        if (registration) {
+          registration.update().catch(() => {});
+        }
+        notifyUpdateReady(data.version || APP_VERSION, remoteBuild);
+      }
+    } catch {
+      // Missing version.json in local dev or temporary offline state — ignore silently.
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    const data = event.data;
+    if (!data || data.type !== 'SW_ACTIVATED') return;
+    const incomingVersion = data.version || APP_VERSION;
+    if (hadInitialController || updateFoundAfterClaim || incomingVersion !== APP_VERSION) {
+      notifyUpdateReady(incomingVersion);
+    }
+  });
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!initialClaimed) {
+      // First-ever SW claiming an uncontrolled page on initial visit — not an update.
+      initialClaimed = true;
+      return;
+    }
+    notifyUpdateReady(latestVersion);
+  });
+
+  try {
+    const registration = await navigator.serviceWorker.register('./sw.js', {
+      updateViaCache: 'none',
+    });
+
+    const watchWorker = (worker, isUpdate) => {
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'installed' && navigator.serviceWorker.controller && isUpdate) {
+          if (registration.waiting) {
+            registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+          notifyUpdateReady(APP_VERSION);
+        }
+      });
+    };
+
+    if (registration.installing) {
+      watchWorker(registration.installing, hadInitialController);
+    }
+
+    if (registration.waiting && hadInitialController) {
+      registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+      notifyUpdateReady(APP_VERSION);
+    }
+
+    registration.addEventListener('updatefound', () => {
+      const isPostClaimUpdate = hadInitialController || initialClaimed;
+      if (isPostClaimUpdate) {
+        updateFoundAfterClaim = true;
+      }
+      watchWorker(registration.installing, isPostClaimUpdate);
+    });
+
+    // 1) Startup version.json check after 2s delay
+    setTimeout(() => {
+      checkVersionManifest(registration);
+    }, 2000);
+
+    // 2) Re-check whenever user returns to the app tab (throttled to 60s)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastVisibilityCheckAt < VISIBILITY_THROTTLE_MS) return;
+      lastVisibilityCheckAt = now;
+      if (navigator.onLine !== false) {
+        registration.update().catch(() => {});
+        checkVersionManifest(registration);
+      }
+    });
+
+    // 3) Periodic 15-minute check while online
+    setInterval(() => {
+      if (navigator.onLine === false) return;
+      registration.update().catch(() => {});
+      checkVersionManifest(registration);
+    }, PERIODIC_UPDATE_MS);
+
+    return registration;
+  } catch {
+    swRegistered = false;
+    return null;
+  }
+}
+
+/**
+ * Clear cached `folio-shell-*` assets, activate any waiting Service Worker,
+ * and reload the page cleanly to apply the new deploy.
+ */
+export async function applyAppUpdate() {
+  try {
+    if (typeof caches !== 'undefined') {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((key) => key.startsWith('folio-shell-'))
+          .map((key) => caches.delete(key))
+      );
+    }
+  } catch {
+    // Ignore cache clear failures.
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration('./');
+      if (reg && reg.waiting) {
+        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+  } catch {
+    // Ignore SW activation failures.
+  }
+
+  if (typeof window !== 'undefined') {
+    window.location.reload();
+  }
+}

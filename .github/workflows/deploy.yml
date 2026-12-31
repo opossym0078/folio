@@ -1,0 +1,92 @@
+name: Deploy Folio to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Validate Service Worker and ES modules syntax
+        run: |
+          node --check web/sw.js
+          for f in web/js/*.js; do
+            echo "Checking $f"
+            node --input-type=module --check < "$f"
+          done
+
+      - name: Install backend dependencies and run tests
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r server/requirements.txt
+          python3 -m unittest server/test_server.py -v
+
+      - name: Build stamped static site
+        run: |
+          python3 scripts/build_deploy.py \
+            --src web \
+            --out _site \
+            --build-number "${{ github.run_number }}" \
+            --commit "${{ github.sha }}"
+
+      - name: Verify deployment manifests
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          site = Path("_site")
+          version = json.loads((site / "version.json").read_text(encoding="utf-8"))
+          ota = json.loads((site / "ota-manifest.json").read_text(encoding="utf-8"))
+
+          assert version["buildNumber"] == ota["buildNumber"], "buildNumber mismatch"
+          assert version["bundleHash"] == ota["bundleHash"], "bundleHash mismatch"
+          assert "index.html" in ota["files"], "index.html missing from ota-manifest.json"
+          assert ota["fileCount"] == len(ota["files"]) and ota["fileCount"] > 0
+          assert (site / ".nojekyll").is_file(), ".nojekyll missing"
+          print(f"Verified version {version['version']} ({ota['fileCount']} files, hash {version['shortHash']})")
+          PY
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

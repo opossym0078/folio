@@ -1,0 +1,23 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Folio server runtime caches & DB
+server/cache.db
+server/cache.db-journal
+server/cache.db-wal
+server/cache.db-shm
+server/tts_cache/
+
+# Build / deploy output
+_site/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Folio">
+  <defs>
+    <linearGradient id="bg-m" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FAF7F0"/>
+      <stop offset="100%" stop-color="#EFE4D2"/>
+    </linearGradient>
+    <linearGradient id="accent-m" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#C96B46"/>
+      <stop offset="100%" stop-color="#9E4A2A"/>
+    </linearGradient>
+    <linearGradient id="leaf-m" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4B7A5A"/>
+      <stop offset="100%" stop-color="#6B9B7A"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed safe background for adaptive maskable icons -->
+  <rect x="0" y="0" width="512" height="512" fill="url(#bg-m)"/>
+
+  <!-- Artwork scaled within inner 66% safe circle -->
+  <g transform="translate(256 266) scale(0.76) translate(-256 -256)">
+    <ellipse cx="256" cy="396" rx="146" ry="18" fill="#241E18" opacity="0.09"/>
+
+    <path d="M98 164 C98 150, 110 140, 124 142 C176 149, 224 166, 256 196 C288 166, 336 149, 388 142 C402 140, 414 150, 414 164 L414 352 C414 364, 404 373, 392 375 C340 381, 290 393, 256 414 C222 393, 172 381, 120 375 C108 373, 98 364, 98 352 Z"
+          fill="url(#accent-m)"/>
+
+    <path d="M118 162 C168 167, 214 182, 248 212 L248 386 C214 366, 168 355, 118 350 Z"
+          fill="#FFFDF8"/>
+    <path d="M394 162 C344 167, 298 182, 264 212 L264 386 C298 366, 344 355, 394 350 Z"
+          fill="#FAF4E8"/>
+
+    <rect x="248" y="206" width="16" height="184" rx="4" fill="#8C3F23" opacity="0.22"/>
+
+    <g stroke="#CFC2AE" stroke-width="8" stroke-linecap="round">
+      <line x1="142" y1="210" x2="222" y2="226"/>
+      <line x1="142" y1="244" x2="224" y2="260"/>
+      <line x1="142" y1="278" x2="224" y2="294"/>
+      <line x1="142" y1="312" x2="204" y2="324"/>
+    </g>
+
+    <g stroke="#D5C8B5" stroke-width="8" stroke-linecap="round">
+      <line x1="370" y1="210" x2="290" y2="226"/>
+      <line x1="370" y1="244" x2="288" y2="260"/>
+      <line x1="370" y1="278" x2="288" y2="294"/>
+      <line x1="370" y1="312" x2="310" y2="324"/>
+    </g>
+
+    <path d="M256 196 C254 134, 292 92, 342 84 C340 134, 306 178, 256 196 Z"
+          fill="url(#leaf-m)"/>
+    <path d="M256 196 C280 156, 306 124, 332 96"
+          fill="none" stroke="#FAF7F0" stroke-width="5" stroke-linecap="round" opacity="0.75"/>
+
+    <path d="M324 168 L354 164 L354 242 L339 228 L324 242 Z"
+          fill="#B85C38"/>
+  </g>
+</svg>

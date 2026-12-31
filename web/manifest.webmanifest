@@ -1,0 +1,28 @@
+{
+  "name": "Folio — Читалка английских книг",
+  "short_name": "Folio",
+  "description": "Элегантная читалка английских книг с мгновенным переводом слов и фраз, озвучкой, грамматикой глаголов и флеш-карточками.",
+  "lang": "ru",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#FAF7F0",
+  "background_color": "#FAF7F0",
+  "categories": ["books", "education", "utilities"],
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}

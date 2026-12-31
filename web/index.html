@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="paper">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#FAF7F0" id="meta-theme-color">
+  <meta name="description" content="Folio — эстетичная читалка английских книг с мгновенным переводом, озвучкой, разбором грамматики и карточками.">
+  <title>Folio — Читалка английских книг</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,500;0,7..72,600;0,7..72,700;1,7..72,400;1,7..72,500&family=Lora:ital,wght@0,400;0,600;1,400;1,600&display=swap">
+
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="apple-touch-icon" href="./icons/icon.svg">
+
+  <link rel="stylesheet" href="./css/tokens.css">
+  <link rel="stylesheet" href="./css/layout.css">
+  <link rel="stylesheet" href="./css/reader.css">
+  <link rel="stylesheet" href="./css/overlays.css">
+</head>
+<body>
+  <header id="app-header" class="app-header">
+    <div class="app-header__inner">
+      <button id="brand-home" class="brand-btn" type="button" aria-label="Folio — На главную">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M5 6.5C5 5.4 5.9 4.5 7 4.5H12.2C13.6 4.5 14.5 5.4 14.5 6.8V22.5C13.4 21.4 11.9 20.8 10.2 20.8H7C5.9 20.8 5 19.9 5 18.8V6.5Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M23 6.5C23 5.4 22.1 4.5 21 4.5H16.8C15.4 4.5 14.5 5.4 14.5 6.8V22.5C15.6 21.4 17.1 20.8 18.8 20.8H21C22.1 20.8 23 19.9 23 18.8V6.5Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M18.2 9.2C19.8 9.2 20.8 10.4 20.4 12.1C20 13.7 18.5 14.5 17 14.3C17.1 12.3 17.4 10.7 18.2 9.2Z" fill="var(--accent)"/>
+          </svg>
+        </span>
+        <span class="brand-wordmark">Folio</span>
+      </button>
+
+      <nav class="main-nav" aria-label="Основная навигация">
+        <button class="nav-tab is-active" type="button" data-nav="library">
+          <span class="nav-tab__label">Библиотека</span>
+        </button>
+        <button class="nav-tab" type="button" data-nav="vocab">
+          <span class="nav-tab__label">Мой словарь</span>
+          <span id="nav-vocab-count" class="nav-badge" hidden>0</span>
+        </button>
+        <button class="nav-tab" type="button" data-nav="flashcards">
+          <span class="nav-tab__label">Карточки</span>
+          <span id="nav-due-count" class="nav-badge nav-badge--accent" hidden>0</span>
+        </button>
+      </nav>
+
+      <div class="header-controls">
+        <div id="server-status-badge" class="status-pill" title="Режим работы">
+          <span class="status-pill__dot" aria-hidden="true"></span>
+          <span class="status-pill__text">Автономный режим · PWA</span>
+        </div>
+        <button id="btn-open-settings" class="icon-btn" type="button" aria-label="Настройки" title="Настройки">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="21" x2="4" y2="14"/>
+            <line x1="4" y1="10" x2="4" y2="3"/>
+            <line x1="12" y1="21" x2="12" y2="12"/>
+            <line x1="12" y1="8" x2="12" y2="3"/>
+            <line x1="20" y1="21" x2="20" y2="16"/>
+            <line x1="20" y1="12" x2="20" y2="3"/>
+            <line x1="2" y1="14" x2="6" y2="14"/>
+            <line x1="10" y1="8" x2="14" y2="8"/>
+            <line x1="18" y1="16" x2="22" y2="16"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="app-main" class="app-main">
+    <section id="view-library" class="app-view"></section>
+    <section id="view-reader" class="app-view" hidden></section>
+    <section id="view-vocab" class="app-view" hidden></section>
+    <section id="view-flashcards" class="app-view" hidden></section>
+  </main>
+
+  <div id="word-popover" class="word-popover" hidden role="dialog" aria-label="Перевод слова"></div>
+  <div id="selection-bar" class="selection-bar" hidden></div>
+
+  <div id="word-drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="word-drawer" class="word-drawer" hidden role="dialog" aria-label="Подробная карточка слова"></aside>
+
+  <div id="toc-drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="toc-drawer" class="toc-drawer" hidden role="dialog" aria-label="Оглавление и закладки"></aside>
+
+  <div id="settings-modal-backdrop" class="modal-backdrop" hidden></div>
+  <div id="settings-modal" class="settings-modal" hidden role="dialog" aria-label="Настройки"></div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <div id="pwa-update-toast" class="update-toast" hidden></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
