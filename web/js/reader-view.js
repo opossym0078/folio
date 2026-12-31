@@ -45,6 +45,7 @@ let focusMode = false;
 let paraTranslations = new Map();
 let chapterWordOffsets = [];
 let totalBookWords = 1;
+let lastLayoutSettings = null;
 
 let callbacks = {
   onBackToLibrary: () => {},
@@ -83,6 +84,13 @@ export async function openBookInReader(bookId, cbs = {}) {
 
   const settings = getSettings();
   readingMode = settings.readingMode === 'paginated' ? 'paginated' : 'scroll';
+  lastLayoutSettings = {
+    fontSize: settings.fontSize,
+    lineHeight: settings.lineHeight,
+    fontFamily: settings.fontFamily,
+    contentWidth: settings.contentWidth,
+    readingMode,
+  };
   savedWordSet = await getSavedWordSet();
 
   const maxChapter = Math.max(0, (book.chapters?.length || 1) - 1);
@@ -1666,6 +1674,21 @@ function handleSettingsChanged(e) {
   }
 
   const desiredMode = settings.readingMode === 'paginated' ? 'paginated' : 'scroll';
+  const prevLayout = lastLayoutSettings || {};
+  const layoutMetricsChanged =
+    prevLayout.fontSize !== settings.fontSize ||
+    prevLayout.lineHeight !== settings.lineHeight ||
+    prevLayout.fontFamily !== settings.fontFamily ||
+    prevLayout.contentWidth !== settings.contentWidth;
+
+  lastLayoutSettings = {
+    fontSize: settings.fontSize,
+    lineHeight: settings.lineHeight,
+    fontFamily: settings.fontFamily,
+    contentWidth: settings.contentWidth,
+    readingMode: desiredMode,
+  };
+
   if (desiredMode !== readingMode) {
     const pIdx = findVisibleParagraphIndex();
     readingMode = desiredMode;
@@ -1686,7 +1709,8 @@ function handleSettingsChanged(e) {
     return;
   }
 
-  if (readingMode === 'paginated') {
+  // Only recalculate pagination when layout/typography actually changed (skip on theme/audio toggles!)
+  if (readingMode === 'paginated' && layoutMetricsChanged) {
     window.requestAnimationFrame(() => recalculatePagination({ preserveRatio: true }));
   }
 }

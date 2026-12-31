@@ -770,11 +770,19 @@ function renderExampleCardHTML(en, ru) {
 }
 
 function renderGrammarTabHTML(data) {
-  const parts = [];
   const grammar = data.grammar || {};
   const clickedClean = normalizeWord(currentContext.word);
+  const primaryPos = String(
+    data.partOfSpeechPrimary || data.meanings?.[0]?.partOfSpeech || ''
+  ).toLowerCase();
 
-  if (grammar.verb) {
+  const verbIsPrimary =
+    primaryPos === 'verb' ||
+    data.posHint === 'verb' ||
+    Boolean(data.isIrregular && (!primaryPos || primaryPos === 'verb'));
+
+  const buildVerbHTML = (isSecondary = false) => {
+    if (!grammar.verb) return '';
     const v = normalizeVerbGrammar(grammar.verb);
     const cells = [
       { label: 'V1 Base', value: v.base },
@@ -784,10 +792,13 @@ function renderGrammarTabHTML(data) {
       { label: '3rd Person', value: v.thirdPerson },
     ].filter((c) => c.value);
 
-    parts.push(`
+    const blocks = [];
+    blocks.push(`
       <section class="drawer-section">
         <div class="verb-type-row">
-          <h3 class="drawer-section__title">Основные формы глагола</h3>
+          <h3 class="drawer-section__title">
+            ${isSecondary ? 'Также как глагол (редко / вторично)' : 'Основные формы глагола'}
+          </h3>
           <span class="${v.isIrregular ? 'irregular-badge' : 'regular-badge'}">
             ${v.isIrregular ? 'Неправильный глагол' : 'Правильный глагол'}
           </span>
@@ -811,7 +822,7 @@ function renderGrammarTabHTML(data) {
     `);
 
     if (v.conjugationPresent.length || v.conjugationPast.length) {
-      parts.push(`
+      blocks.push(`
         <section class="drawer-section">
           <h3 class="drawer-section__title">Спряжение по лицам</h3>
           <div class="conjugation-grid">
@@ -830,7 +841,7 @@ function renderGrammarTabHTML(data) {
         { key: 'Passive', cls: 'passive', label: 'Passive Voice · Страдательный залог' },
       ];
 
-      parts.push(`
+      blocks.push(`
         <section class="drawer-section">
           <h3 class="drawer-section__title">Все времена глагола «${escapeHtml(v.base)}»</h3>
           <div class="tenses-section">
@@ -871,10 +882,13 @@ function renderGrammarTabHTML(data) {
         </section>
       `);
     }
-  }
 
-  if (grammar.noun) {
-    parts.push(`
+    return blocks.join('');
+  };
+
+  const buildNounHTML = () => {
+    if (!grammar.noun) return '';
+    return `
       <section class="drawer-section">
         <h3 class="drawer-section__title">Формы существительного</h3>
         <div class="grammar-cards">
@@ -889,11 +903,12 @@ function renderGrammarTabHTML(data) {
         </div>
         ${grammar.noun.note ? `<div class="def-ru">${escapeHtml(grammar.noun.note)}</div>` : ''}
       </section>
-    `);
-  }
+    `;
+  };
 
-  if (grammar.adjective) {
-    parts.push(`
+  const buildAdjHTML = () => {
+    if (!grammar.adjective) return '';
+    return `
       <section class="drawer-section">
         <h3 class="drawer-section__title">Степени сравнения прилагательного</h3>
         <div class="grammar-cards">
@@ -911,11 +926,23 @@ function renderGrammarTabHTML(data) {
           </div>
         </div>
       </section>
-    `);
+    `;
+  };
+
+  const parts = [];
+  if (verbIsPrimary) {
+    parts.push(buildVerbHTML(false), buildNounHTML(), buildAdjHTML());
+  } else if (primaryPos === 'adjective') {
+    parts.push(buildAdjHTML(), buildNounHTML(), buildVerbHTML(true));
+  } else {
+    // Noun or other primary POS: prioritize noun & adjective forms before secondary rare verb forms
+    parts.push(buildNounHTML(), buildAdjHTML(), buildVerbHTML(Boolean(grammar.noun || grammar.adjective)));
   }
 
-  if (parts.length === 0) {
-    parts.push(`
+  const nonEmpty = parts.filter(Boolean);
+
+  if (nonEmpty.length === 0) {
+    nonEmpty.push(`
       <div class="meaning-group">
         <div class="meaning-group__header">
           <span class="pos-badge">${escapeHtml(mapPosToRussian(data.partOfSpeechPrimary || 'word'))}</span>
@@ -930,7 +957,7 @@ function renderGrammarTabHTML(data) {
     `);
   }
 
-  return parts.join('');
+  return nonEmpty.join('');
 }
 
 function renderConjugationCard(title, rows) {
@@ -1302,21 +1329,36 @@ function positionPopover(popover, anchorEl, expanded = false) {
     return;
   }
 
-  const margin = 12;
+  const margin = expanded ? 16 : 12;
   const gap = expanded ? 8 : 10;
   const isReading = document.body.classList.contains('is-reading');
   const isFocus = document.body.classList.contains('is-focus');
   const dockH = isReading && !isFocus ? (window.innerWidth <= 640 ? 58 : 62) : 0;
-  const topBound = isReading ? margin : 68;
-  const bottomBound = window.innerHeight - dockH - margin;
+  const topBound = isReading ? 12 : 68;
+  const bottomBound = window.innerHeight - dockH - 12;
   const vw = window.innerWidth;
 
   const rect = anchorEl.getBoundingClientRect();
   const popRect = popover.getBoundingClientRect();
 
   const anchorCenterX = rect.left + rect.width / 2;
-  let left = anchorCenterX - popRect.width / 2;
-  left = Math.max(margin, Math.min(left, vw - popRect.width - margin));
+  let left;
+
+  if (expanded) {
+    // Align wider expanded popover cleanly with the reading column when available
+    const readerBody = document.getElementById('reader-body');
+    const colEl = readerBody?.closest('.reader-paginated-viewport') || readerBody;
+    if (colEl) {
+      const colRect = colEl.getBoundingClientRect();
+      left = colRect.left + (colRect.width - popRect.width) / 2;
+    } else {
+      left = anchorCenterX - popRect.width / 2;
+    }
+    left = Math.max(margin, Math.min(left, vw - popRect.width - margin));
+  } else {
+    left = anchorCenterX - popRect.width / 2;
+    left = Math.max(margin, Math.min(left, vw - popRect.width - margin));
+  }
 
   const spaceAbove = rect.top - topBound;
   const spaceBelow = bottomBound - rect.bottom;
@@ -1325,26 +1367,18 @@ function positionPopover(popover, anchorEl, expanded = false) {
   let top;
 
   if (expanded) {
-    // Prefer below or above when it fits; otherwise place beside or clamp cleanly inside viewport
     if (spaceBelow >= popRect.height + gap) {
       placeAbove = false;
       top = rect.bottom + gap;
     } else if (spaceAbove >= popRect.height + gap) {
       placeAbove = true;
       top = rect.top - popRect.height - gap;
-    } else if (vw - rect.right - margin >= popRect.width + 12) {
+    } else if (spaceBelow >= spaceAbove) {
       placeAbove = false;
-      left = Math.min(vw - popRect.width - margin, rect.right + 12);
-      top = Math.max(topBound, Math.min(rect.top - 24, bottomBound - popRect.height));
-    } else if (rect.left - margin >= popRect.width + 12) {
-      placeAbove = false;
-      left = Math.max(margin, rect.left - popRect.width - 12);
-      top = Math.max(topBound, Math.min(rect.top - 24, bottomBound - popRect.height));
+      top = Math.max(topBound, bottomBound - popRect.height);
     } else {
-      placeAbove = spaceAbove > spaceBelow;
-      top = placeAbove
-        ? Math.max(topBound, rect.top - popRect.height - gap)
-        : Math.min(bottomBound - popRect.height, rect.bottom + gap);
+      placeAbove = true;
+      top = topBound;
     }
   } else {
     placeAbove = spaceAbove >= popRect.height + gap || (spaceAbove > spaceBelow && spaceBelow < popRect.height + gap);

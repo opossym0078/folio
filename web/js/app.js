@@ -104,6 +104,7 @@ export function showToast(message, type = 'info') {
 
 export function applySettingsToDocument(settings = getSettings()) {
   const root = document.documentElement;
+  const prevTheme = root.getAttribute('data-theme');
   const theme = ['paper', 'sepia', 'night'].includes(settings.theme)
     ? settings.theme
     : DEFAULT_SETTINGS.theme;
@@ -111,6 +112,11 @@ export function applySettingsToDocument(settings = getSettings()) {
   const fontSize = clampNumber(settings.fontSize, 14, 28, DEFAULT_SETTINGS.fontSize);
   const lineHeight = clampNumber(settings.lineHeight, 1.35, 2.25, DEFAULT_SETTINGS.lineHeight);
   const contentWidth = clampNumber(settings.contentWidth, 520, 960, DEFAULT_SETTINGS.contentWidth);
+
+  const themeChanged = Boolean(prevTheme && prevTheme !== theme);
+  if (themeChanged) {
+    root.classList.add('theme-switching');
+  }
 
   root.setAttribute('data-theme', theme);
   root.setAttribute('data-font', fontKey);
@@ -122,6 +128,14 @@ export function applySettingsToDocument(settings = getSettings()) {
   const metaTheme = document.getElementById('meta-theme-color');
   if (metaTheme) {
     metaTheme.setAttribute('content', THEME_META_COLORS[theme] || THEME_META_COLORS.paper);
+  }
+
+  if (themeChanged) {
+    // Flush styles cleanly with transitions suppressed, then re-enable next frame
+    void root.offsetHeight;
+    window.requestAnimationFrame(() => {
+      root.classList.remove('theme-switching');
+    });
   }
 }
 
@@ -249,23 +263,19 @@ function updateServerStatusBadge(status = null) {
   const features = status?.features || getBackendFeatures();
   const textEl = badge.querySelector('.status-pill__text');
 
+  // Keep header clean in standalone PWA mode; only show badge when local server is connected
+  badge.hidden = !online;
   badge.classList.toggle('is-online', online);
 
-  const label = online
-    ? features.tts
-      ? 'Сервер подключён · Edge TTS'
-      : 'Сервер подключён'
-    : 'Автономный режим · PWA';
+  if (!online) return;
 
+  const label = features.tts ? 'Сервер подключён · Edge TTS' : 'Сервер подключён';
   if (textEl) {
     textEl.textContent = label;
   } else {
     badge.textContent = label;
   }
-
-  badge.title = online
-    ? `Локальный сервер Folio активен (${status?.apiBase || 'подключён'})`
-    : 'Автономный режим · PWA (работает прямо в браузере без сервера)';
+  badge.title = `Локальный сервер Folio активен (${status?.apiBase || 'подключён'})`;
 }
 
 /* =========================================================================
@@ -442,13 +452,13 @@ function renderSettingsPaneHTML(tab) {
     return `
       <div class="settings-pane__header">
         <h3 class="settings-pane__title">Внешний вид</h3>
-        <p class="settings-pane__desc">Настройте бумагу, типографику и комфортную ширину страницы</p>
+        <p class="settings-pane__desc">Бумага, шрифт и комфортная ширина строки</p>
       </div>
 
       <div class="settings-live-preview settings-live-preview--${escapeAttr(s.theme)}" id="settings-live-preview">
-        <div class="settings-live-preview__label">Предпросмотр книги</div>
+        <div class="settings-live-preview__label">Предпросмотр</div>
         <p class="settings-live-preview__text">
-          “She <span class="settings-live-preview__word">stood</span> by the window and looked out dully at a gray cat walking a gray fence in a gray backyard.”
+          “She <span class="settings-live-preview__word">stood</span> by the window and looked out at the quiet garden.”
         </p>
       </div>
 
@@ -473,38 +483,37 @@ function renderSettingsPaneHTML(tab) {
       <div class="settings-card">
         <div class="settings-card__title">Типографика</div>
 
-        <div class="setting-row setting-row--stack">
-          <span class="setting-label">Шрифт книги</span>
-          <div class="font-pills">
-            <button type="button" class="font-pill ${s.fontFamily === 'serif' || s.fontFamily === 'literata' ? 'is-active' : ''}" data-set-font="serif" style="font-family: var(--font-literata)">Literata</button>
-            <button type="button" class="font-pill ${s.fontFamily === 'lora' ? 'is-active' : ''}" data-set-font="lora" style="font-family: var(--font-lora)">Lora</button>
-            <button type="button" class="font-pill ${s.fontFamily === 'georgia' ? 'is-active' : ''}" data-set-font="georgia" style="font-family: var(--font-georgia)">Georgia</button>
-            <button type="button" class="font-pill ${s.fontFamily === 'sans' ? 'is-active' : ''}" data-set-font="sans" style="font-family: var(--font-sans)">Inter</button>
-          </div>
+        <div class="font-pills">
+          <button type="button" class="font-pill ${s.fontFamily === 'serif' || s.fontFamily === 'literata' ? 'is-active' : ''}" data-set-font="serif" style="font-family: var(--font-literata)">Literata</button>
+          <button type="button" class="font-pill ${s.fontFamily === 'lora' ? 'is-active' : ''}" data-set-font="lora" style="font-family: var(--font-lora)">Lora</button>
+          <button type="button" class="font-pill ${s.fontFamily === 'georgia' ? 'is-active' : ''}" data-set-font="georgia" style="font-family: var(--font-georgia)">Georgia</button>
+          <button type="button" class="font-pill ${s.fontFamily === 'sans' ? 'is-active' : ''}" data-set-font="sans" style="font-family: var(--font-sans)">Inter</button>
         </div>
 
-        <div class="setting-row setting-row--stack">
-          <div class="setting-row__head">
-            <label class="setting-label" for="set-font-size">Размер шрифта</label>
-            <span class="setting-value" id="val-font-size">${s.fontSize} px</span>
+        <div class="settings-sliders-grid">
+          <div class="setting-row setting-row--stack">
+            <div class="setting-row__head">
+              <label class="setting-label" for="set-font-size">Размер</label>
+              <span class="setting-value" id="val-font-size">${s.fontSize} px</span>
+            </div>
+            <input id="set-font-size" class="setting-slider" type="range" min="14" max="28" step="1" value="${s.fontSize}">
           </div>
-          <input id="set-font-size" class="setting-slider" type="range" min="14" max="28" step="1" value="${s.fontSize}">
-        </div>
 
-        <div class="setting-row setting-row--stack">
-          <div class="setting-row__head">
-            <label class="setting-label" for="set-line-height">Межстрочный интервал</label>
-            <span class="setting-value" id="val-line-height">${Number(s.lineHeight).toFixed(2)}</span>
+          <div class="setting-row setting-row--stack">
+            <div class="setting-row__head">
+              <label class="setting-label" for="set-line-height">Интервал</label>
+              <span class="setting-value" id="val-line-height">${Number(s.lineHeight).toFixed(2)}</span>
+            </div>
+            <input id="set-line-height" class="setting-slider" type="range" min="1.4" max="2.2" step="0.05" value="${s.lineHeight}">
           </div>
-          <input id="set-line-height" class="setting-slider" type="range" min="1.4" max="2.2" step="0.05" value="${s.lineHeight}">
-        </div>
 
-        <div class="setting-row setting-row--stack">
-          <div class="setting-row__head">
-            <label class="setting-label" for="set-content-width">Ширина колонки</label>
-            <span class="setting-value" id="val-content-width">${s.contentWidth} px</span>
+          <div class="setting-row setting-row--stack">
+            <div class="setting-row__head">
+              <label class="setting-label" for="set-content-width">Ширина</label>
+              <span class="setting-value" id="val-content-width">${s.contentWidth} px</span>
+            </div>
+            <input id="set-content-width" class="setting-slider" type="range" min="540" max="920" step="20" value="${s.contentWidth}">
           </div>
-          <input id="set-content-width" class="setting-slider" type="range" min="540" max="920" step="20" value="${s.contentWidth}">
         </div>
       </div>
     `;
@@ -514,24 +523,21 @@ function renderSettingsPaneHTML(tab) {
     return `
       <div class="settings-pane__header">
         <h3 class="settings-pane__title">Чтение и звук</h3>
-        <p class="settings-pane__desc">Поведение страниц, подсветка слов и мгновенное произношение</p>
+        <p class="settings-pane__desc">Листание страниц, подсветка словаря и произношение</p>
       </div>
 
       <div class="settings-card">
         <div class="settings-card__title">Режим чтения</div>
 
-        <div class="setting-row setting-row--stack">
-          <span class="setting-label">Способ перелистывания</span>
-          <div class="segmented-control">
-            <button type="button" class="segment-btn ${s.readingMode !== 'paginated' ? 'is-active' : ''}" data-set-mode="scroll">Лента (Скролл)</button>
-            <button type="button" class="segment-btn ${s.readingMode === 'paginated' ? 'is-active' : ''}" data-set-mode="paginated">Страницы (Книга)</button>
-          </div>
+        <div class="segmented-control">
+          <button type="button" class="segment-btn ${s.readingMode !== 'paginated' ? 'is-active' : ''}" data-set-mode="scroll">Лента (Скролл)</button>
+          <button type="button" class="segment-btn ${s.readingMode === 'paginated' ? 'is-active' : ''}" data-set-mode="paginated">Страницы (Книга)</button>
         </div>
 
         <div class="setting-row">
           <div>
             <div class="setting-label">Подсвечивать сохранённые слова</div>
-            <div class="setting-hint">Тонкое подчёркивание слов из словаря прямо в книге</div>
+            <div class="setting-hint">Тонкое подчёркивание слов из словаря в книге</div>
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="set-highlight-saved" ${s.highlightSavedWords ? 'checked' : ''}>
@@ -554,23 +560,19 @@ function renderSettingsPaneHTML(tab) {
           </label>
         </div>
 
-        <div class="setting-row setting-row--stack">
-          <span class="setting-label">Предпочитаемый акцент</span>
-          <div class="segmented-control">
-            <button type="button" class="segment-btn ${s.accent !== 'uk' ? 'is-active' : ''}" data-set-accent="us">US · Американский</button>
-            <button type="button" class="segment-btn ${s.accent === 'uk' ? 'is-active' : ''}" data-set-accent="uk">UK · Британский</button>
-          </div>
+        <div class="segmented-control">
+          <button type="button" class="segment-btn ${s.accent !== 'uk' ? 'is-active' : ''}" data-set-accent="us">US · Американский</button>
+          <button type="button" class="segment-btn ${s.accent === 'uk' ? 'is-active' : ''}" data-set-accent="uk">UK · Британский</button>
         </div>
 
-        <div class="setting-row setting-row--stack">
-          <div class="setting-row__head">
-            <label class="setting-label" for="set-speech-rate">Скорость речи</label>
-            <span class="setting-value" id="val-speech-rate">${Number(s.speechRate).toFixed(2)}×</span>
+        <div class="setting-row">
+          <div style="flex: 1; min-width: 0;">
+            <div class="setting-row__head" style="margin-bottom: 6px;">
+              <label class="setting-label" for="set-speech-rate">Скорость речи</label>
+              <span class="setting-value" id="val-speech-rate">${Number(s.speechRate).toFixed(2)}×</span>
+            </div>
+            <input id="set-speech-rate" class="setting-slider" type="range" min="0.6" max="1.4" step="0.05" value="${s.speechRate}">
           </div>
-          <input id="set-speech-rate" class="setting-slider" type="range" min="0.6" max="1.4" step="0.05" value="${s.speechRate}">
-        </div>
-
-        <div>
           <button type="button" class="btn btn--soft btn--sm" id="btn-test-voice">
             Проверить голос
           </button>
@@ -587,7 +589,7 @@ function renderSettingsPaneHTML(tab) {
     return `
       <div class="settings-pane__header">
         <h3 class="settings-pane__title">Синхронизация с LexiLab</h3>
-        <p class="settings-pane__desc">Добавляйте слова из книг прямо в тренажёр LexiLab («Книги (Folio)»)</p>
+        <p class="settings-pane__desc">Слова из книг попадают в колоду «Книги (Folio)» в LexiLab</p>
       </div>
 
       <div class="lexilab-status-banner ${isConnected ? 'is-connected' : ''}" id="settings-lexilab-banner">
@@ -608,7 +610,7 @@ function renderSettingsPaneHTML(tab) {
         <div class="setting-row">
           <div>
             <div class="setting-label">Автоматически добавлять слова в LexiLab</div>
-            <div class="setting-hint">Сохранение и удаление слов в Folio сразу синхронизируется</div>
+            <div class="setting-hint">Синхронизировать при сохранении и удалении слов</div>
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="set-lexilab-autosync" ${s.lexilabAutoSync !== false ? 'checked' : ''}>
@@ -619,7 +621,7 @@ function renderSettingsPaneHTML(tab) {
         <div class="setting-row setting-row--stack">
           <label class="setting-label" for="set-lexilab-code">Код подключения или GitHub-токен</label>
           <div class="setting-hint" style="margin-top: 0;">
-            На <strong>opossym0078.github.io</strong> слова синхронизируются автоматически. Для Android APK и других устройств вставьте код <code>LL1:...</code> из LexiLab (или токен с правом <code>gist</code>).
+            На <strong>opossym0078.github.io</strong> работает автоматически. Для других устройств вставьте код <code>LL1:...</code> или токен <code>gist</code>.
           </div>
           <div class="setting-inline-row">
             <input id="set-lexilab-code" class="setting-input" type="password" autocomplete="off"
@@ -643,21 +645,21 @@ function renderSettingsPaneHTML(tab) {
   const serverHasAiKey = Boolean(online && features?.ai);
   const showAiFields = (s.aiProvider && s.aiProvider !== 'none') || serverHasAiKey;
   const isGeminiSelected = s.aiProvider === 'gemini' || (s.aiProvider === 'none' && serverHasAiKey);
-  const buildInfo = `Folio v${APP_VERSION}${BUILD_NUMBER > 0 ? ` (сборка #${BUILD_NUMBER})` : ''}`;
+  const buildInfo = `Folio v${APP_VERSION}${BUILD_NUMBER > 0 ? ` · #${BUILD_NUMBER}` : ''}`;
   const modelPlaceholder =
     s.aiProvider === 'openai'
       ? 'gpt-4o-mini'
       : 'Авто-цепочка: gemini-3.5-flash-lite → 3.1 → gemma-4';
-  const fallbackChainHint = `Резервная цепочка при ошибках/лимитах: Gemini 3.5 Flash Lite → Gemini 3.1 Flash Lite → Gemma 4 31B (${GEMINI_FALLBACK_MODELS.join(' → ')})`;
+  const fallbackChainHint = `Резерв Gemini: ${GEMINI_FALLBACK_MODELS.join(' → ')} · ключ хранится только в localStorage`;
 
   return `
     <div class="settings-pane__header">
       <h3 class="settings-pane__title">AI и сервер</h3>
-      <p class="settings-pane__desc">Опциональный AI-разбор предложений и локальный Python-сервер</p>
+      <p class="settings-pane__desc">Опциональный AI-разбор контекста и локальный сервер Edge TTS</p>
     </div>
 
     <div class="settings-card">
-      <div class="settings-card__title">AI-разбор в контексте (опционально)</div>
+      <div class="settings-card__title">AI-разбор в контексте</div>
 
       ${serverHasAiKey ? `
         <div class="setting-hint" style="margin-top: -4px; color: var(--sage); font-weight: 600;">
@@ -665,17 +667,26 @@ function renderSettingsPaneHTML(tab) {
         </div>
       ` : ''}
 
-      <div class="setting-row setting-row--stack">
-        <label class="setting-label" for="set-ai-provider">AI-провайдер</label>
-        <select id="set-ai-provider" class="setting-select">
-          <option value="none" ${s.aiProvider === 'none' ? 'selected' : ''}>Отключён</option>
-          <option value="gemini" ${s.aiProvider === 'gemini' ? 'selected' : ''}>Google Gemini</option>
-          <option value="openai" ${s.aiProvider === 'openai' ? 'selected' : ''}>OpenAI (ChatGPT)</option>
-        </select>
+      <div class="setting-inline-row" style="align-items: flex-end;">
+        <div class="setting-row setting-row--stack" style="flex: 0 1 190px; min-width: 150px;">
+          <label class="setting-label" for="set-ai-provider">AI-провайдер</label>
+          <select id="set-ai-provider" class="setting-select">
+            <option value="none" ${s.aiProvider === 'none' ? 'selected' : ''}>Отключён</option>
+            <option value="gemini" ${s.aiProvider === 'gemini' ? 'selected' : ''}>Google Gemini</option>
+            <option value="openai" ${s.aiProvider === 'openai' ? 'selected' : ''}>OpenAI (ChatGPT)</option>
+          </select>
+        </div>
+
+        <div class="setting-row setting-row--stack" id="settings-ai-model-wrap" style="flex: 1 1 220px; min-width: 180px;" ${showAiFields ? '' : 'hidden'}>
+          <label class="setting-label" for="set-ai-model">Модель (необязательно)</label>
+          <input id="set-ai-model" class="setting-input" type="text"
+            placeholder="${escapeAttr(modelPlaceholder)}"
+            value="${escapeAttr(s.aiModel || '')}">
+        </div>
       </div>
 
       <div id="settings-ai-fields" ${showAiFields ? '' : 'hidden'}>
-        <div class="setting-row setting-row--stack" style="margin-bottom: 10px;">
+        <div class="setting-row setting-row--stack">
           <label class="setting-label" for="set-ai-key">API-ключ</label>
           <div class="setting-inline-row">
             <input id="set-ai-key" class="setting-input" type="password" autocomplete="off"
@@ -683,20 +694,12 @@ function renderSettingsPaneHTML(tab) {
               value="${escapeAttr(s.aiApiKey || '')}">
             <button type="button" id="btn-test-ai" class="btn btn--secondary btn--sm">Проверить AI</button>
           </div>
-          <div class="setting-hint">
-            Ключ хранится только локально в вашем браузере (<code>localStorage</code>) и никогда не отправляется на GitHub.
+          <div class="setting-hint" id="settings-ai-chain-hint">
+            ${isGeminiSelected
+              ? escapeHtml(fallbackChainHint)
+              : 'Ключ хранится только локально в вашем браузере (localStorage) и никогда не отправляется на GitHub.'}
           </div>
           <div class="setting-hint" id="settings-ai-test-status" hidden></div>
-        </div>
-
-        <div class="setting-row setting-row--stack">
-          <label class="setting-label" for="set-ai-model">Модель (необязательно)</label>
-          <input id="set-ai-model" class="setting-input" type="text"
-            placeholder="${escapeAttr(modelPlaceholder)}"
-            value="${escapeAttr(s.aiModel || '')}">
-          <div class="setting-hint" id="settings-ai-chain-hint" ${isGeminiSelected ? '' : 'hidden'}>
-            ${escapeHtml(fallbackChainHint)}
-          </div>
         </div>
       </div>
     </div>
@@ -705,11 +708,11 @@ function renderSettingsPaneHTML(tab) {
       <div class="settings-card__title">Локальный сервер Folio (опционально)</div>
 
       <div class="setting-row setting-row--stack">
-        <label class="setting-label" for="set-server-url">Адрес сервера</label>
         <div class="setting-inline-row">
           <input id="set-server-url" class="setting-input" type="url"
             placeholder="http://127.0.0.1:8765"
-            value="${escapeAttr(s.serverUrl || '')}">
+            value="${escapeAttr(s.serverUrl || '')}"
+            aria-label="Адрес локального сервера">
           <button type="button" id="btn-test-server" class="btn btn--secondary btn--sm">Проверить соединение</button>
         </div>
         <div class="setting-hint" id="settings-server-hint">
@@ -883,6 +886,7 @@ function bindSettingsPaneEvents(pane, modal) {
   // AI & Server tab
   const aiProviderSelect = pane.querySelector('#set-ai-provider');
   const aiFieldsWrap = pane.querySelector('#settings-ai-fields');
+  const aiModelWrap = pane.querySelector('#settings-ai-model-wrap');
   const aiKeyInput = pane.querySelector('#set-ai-key');
   const aiModelInput = pane.querySelector('#set-ai-model');
   const aiChainHint = pane.querySelector('#settings-ai-chain-hint');
@@ -893,7 +897,9 @@ function bindSettingsPaneEvents(pane, modal) {
     const aiProvider = aiProviderSelect.value;
     saveSettings({ aiProvider });
     const serverAi = Boolean(isBackendOnline() && getBackendFeatures()?.ai);
-    if (aiFieldsWrap) aiFieldsWrap.hidden = aiProvider === 'none' && !serverAi;
+    const show = aiProvider !== 'none' || serverAi;
+    if (aiFieldsWrap) aiFieldsWrap.hidden = !show;
+    if (aiModelWrap) aiModelWrap.hidden = !show;
     if (aiModelInput) {
       aiModelInput.placeholder =
         aiProvider === 'openai'
@@ -901,7 +907,10 @@ function bindSettingsPaneEvents(pane, modal) {
           : 'Авто-цепочка: gemini-3.5-flash-lite → 3.1 → gemma-4';
     }
     if (aiChainHint) {
-      aiChainHint.hidden = aiProvider !== 'gemini' && !(aiProvider === 'none' && serverAi);
+      const isGemini = aiProvider === 'gemini' || (aiProvider === 'none' && serverAi);
+      aiChainHint.textContent = isGemini
+        ? `Резерв Gemini: ${GEMINI_FALLBACK_MODELS.join(' → ')} · ключ хранится только в localStorage`
+        : 'Ключ хранится только локально в вашем браузере (localStorage) и никогда не отправляется на GitHub.';
     }
   });
 
@@ -1117,8 +1126,9 @@ async function bootstrap() {
   // 0. Check private local-only `#gemini=<KEY>` hash import & wipe URL hash immediately
   const hashSetupToast = handlePrivateHashSetup();
 
-  // 1. Apply theme & typography immediately to prevent FOUC
+  // 1. Apply theme & typography immediately to prevent FOUC & hide offline pill
   applySettingsToDocument(getSettings());
+  updateServerStatusBadge({ online: false });
 
   // 2. Eagerly warm offline quick dictionary & browser TTS voices (0ms word clicks!)
   preloadQuickDict().catch(() => {});

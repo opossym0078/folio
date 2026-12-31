@@ -551,14 +551,13 @@ body.is-focus .reader-stage--paginated {
   color: var(--ink-secondary);
 }
 
-/* Interactive Word Tokens */
+/* Interactive Word Tokens (no idle transition for instant lag-free theme switch) */
 .w {
   display: inline;
   cursor: pointer;
   border-radius: 4px;
   padding: 1px 1.5px;
   margin: -1px -1.5px;
-  transition: background-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
 }
 
 .w:hover {

@@ -26,8 +26,8 @@
 }
 
 .word-popover--expanded {
-  width: min(470px, calc(100vw - 24px));
-  max-height: min(560px, calc(100dvh - var(--reader-dock-h, 62px) - 28px));
+  width: min(max(580px, calc(var(--reader-width, 700px) - 16px)), calc(100vw - 32px));
+  max-height: min(720px, calc(100dvh - var(--reader-dock-h, 62px) - 24px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -46,8 +46,8 @@
   bottom: auto !important;
   transform: translate(-50%, -50%) !important;
   z-index: var(--z-drawer);
-  width: min(500px, calc(100vw - 24px));
-  max-height: min(640px, 86dvh);
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(700px, 88dvh);
   animation: folio-modal-in var(--dur-mid) var(--ease-out);
 }
 
@@ -260,13 +260,13 @@
 
 /* Expanded In-Place Popover Layout */
 .word-popover__exp-header {
-  padding: 14px 16px 12px;
+  padding: 12px 18px 10px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-elevated);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .word-popover__exp-top {
@@ -286,7 +286,7 @@
 
 .word-popover__exp-word {
   font-family: var(--font-literata);
-  font-size: 23px;
+  font-size: 22px;
   font-weight: 700;
   line-height: 1.18;
   color: var(--ink);
@@ -296,7 +296,7 @@
 
 .word-popover__exp-lemma {
   font-family: var(--font-literata);
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 500;
   color: var(--ink-muted);
 }
@@ -316,10 +316,10 @@
 }
 
 .word-popover__exp-tr {
-  font-size: 15.5px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--ink-secondary);
-  line-height: 1.35;
+  line-height: 1.32;
 }
 
 .word-popover__exp-controls {
@@ -328,14 +328,14 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .word-popover__exp-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 16px 18px;
+  padding: 14px 18px 18px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -413,14 +413,13 @@
    3. Backdrops & Slide-Over Drawers (.word-drawer & .toc-drawer)
    -------------------------------------------------------------------------- */
 
+/* Fast translucent scrim without expensive full-page blur */
 .drawer-backdrop,
 .modal-backdrop {
   position: fixed;
   inset: 0;
   background: var(--backdrop);
-  backdrop-filter: blur(2px);
-  -webkit-backdrop-filter: blur(2px);
-  animation: folio-fade-in 180ms ease;
+  animation: folio-fade-in 140ms ease;
 }
 
 .drawer-backdrop {
@@ -1925,9 +1924,9 @@
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: var(--z-modal);
-  width: min(760px, calc(100vw - 24px));
-  height: min(640px, 88dvh);
-  max-height: 88dvh;
+  width: min(820px, calc(100vw - 24px));
+  height: min(650px, 92dvh);
+  max-height: min(680px, 92dvh);
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xl);
@@ -1950,7 +1949,7 @@
 }
 
 .settings-modal__header {
-  padding: 16px 22px;
+  padding: 13px 20px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -1961,7 +1960,7 @@
 
 .settings-modal__title {
   font-family: var(--font-literata);
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 700;
   color: var(--ink);
 }
@@ -1970,14 +1969,14 @@
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: 205px minmax(0, 1fr);
+  grid-template-columns: 200px minmax(0, 1fr);
   overflow: hidden;
 }
 
 .settings-nav {
   background: var(--bg);
   border-right: 1px solid var(--border);
-  padding: 14px 10px;
+  padding: 12px 10px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1989,7 +1988,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   font-size: 13.5px;
@@ -2024,7 +2023,7 @@
 
 .settings-nav__version {
   margin-top: auto;
-  padding: 12px 12px 2px;
+  padding: 10px 12px 2px;
   font-size: 11.5px;
   color: var(--ink-faint);
 }
@@ -2034,60 +2033,87 @@
   flex: 1 1 auto;
   min-width: 0;
   overflow-y: auto;
-  padding: 20px 24px 28px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
 }
 
 .settings-pane__header {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
+  margin-bottom: 2px;
 }
 
 .settings-pane__title {
   font-family: var(--font-literata);
-  font-size: 18px;
+  font-size: 17.5px;
   font-weight: 700;
+  line-height: 1.2;
   color: var(--ink);
 }
 
 .settings-pane__desc {
-  font-size: 13px;
+  font-size: 12.5px;
+  line-height: 1.35;
   color: var(--ink-muted);
 }
 
 .settings-card {
-  padding: 16px 18px;
+  padding: 12px 14px;
   border-radius: var(--radius-md);
   background: var(--bg);
   border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   min-width: 0;
 }
 
 .settings-card__title {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--ink-muted);
+  margin-bottom: 0;
 }
 
-/* Live Miniature Reading Preview */
+/* 3-Column Compact Sliders Row on Desktop */
+.settings-sliders-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.settings-sliders-grid .setting-row--stack {
+  gap: 5px;
+}
+
+.settings-sliders-grid .setting-label {
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-sliders-grid .setting-value {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* Live Miniature Reading Preview (compact 2-line preview) */
 .settings-live-preview {
-  padding: 16px 18px;
+  padding: 10px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--ink);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  transition: background-color var(--dur-mid) ease, color var(--dur-mid) ease, border-color var(--dur-mid) ease;
+  gap: 5px;
 }
 
 .settings-live-preview--paper {
@@ -2110,18 +2136,22 @@
 
 .settings-live-preview__label {
   font-family: var(--font-ui);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.09em;
-  opacity: 0.6;
+  opacity: 0.62;
 }
 
 .settings-live-preview__text {
   font-family: var(--reader-font);
-  font-size: var(--reader-size);
+  font-size: clamp(14px, var(--reader-size), 20px);
   line-height: var(--reader-line-height);
   margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .settings-live-preview__word {
@@ -2203,39 +2233,39 @@
 .theme-swatches {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
+  gap: 8px;
 }
 
 .theme-swatch {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 12px 10px;
+  gap: 6px;
+  padding: 8px;
   border-radius: var(--radius-md);
   border: 2px solid var(--border);
-  background: var(--bg);
-  transition: border-color var(--dur-fast) ease, transform var(--dur-fast) ease;
+  background: var(--surface);
+  transition: border-color var(--dur-fast) ease;
 }
 
 .theme-swatch:hover {
-  transform: translateY(-1px);
+  border-color: var(--border-strong);
 }
 
 .theme-swatch.is-active {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .theme-swatch__preview {
   width: 100%;
-  height: 44px;
+  height: 34px;
   border-radius: var(--radius-xs);
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: var(--font-literata);
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 600;
   border: 1px solid rgba(0, 0, 0, 0.08);
 }
@@ -2426,7 +2456,7 @@
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  height: 38px;
+  height: 36px;
   padding: 0 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
@@ -2587,6 +2617,11 @@
   .settings-pane,
   .settings-modal__body {
     padding: 16px 16px 24px;
+  }
+
+  .settings-sliders-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
   }
 }
 
