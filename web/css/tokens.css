@@ -637,10 +637,21 @@ img, svg {
 }
 
 /* Shared GPU-Composited Motion Keyframes (transform / opacity only) */
+@keyframes folioTabFade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @keyframes folioFadeUp {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -651,7 +662,7 @@ img, svg {
 @keyframes folioPopIn {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.955);
+    transform: translateY(6px) scale(0.965);
   }
   to {
     opacity: 1;
@@ -662,7 +673,7 @@ img, svg {
 @keyframes folioModalIn {
   from {
     opacity: 0;
-    transform: translate(-50%, calc(-50% + 12px)) scale(0.965);
+    transform: translate(-50%, calc(-50% + 8px)) scale(0.975);
   }
   to {
     opacity: 1;

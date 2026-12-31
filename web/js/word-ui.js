@@ -61,7 +61,7 @@ let activeTenseFilter = 'core';
 let aiState = { loading: false, data: null, error: null, forKey: '' };
 const aiSessionCache = new Map();
 let lookupSeq = 0;
-let morphTimer = null;
+let activePopAnim = null;
 
 const CORE_TENSE_NAMES = new Set([
   'present simple',
@@ -128,28 +128,77 @@ export function clearActiveWordHighlight() {
   document.querySelectorAll('.w--active').forEach((el) => el.classList.remove('w--active'));
 }
 
-function clearMorphState(popover) {
-  if (morphTimer) {
-    window.clearTimeout(morphTimer);
-    morphTimer = null;
-  }
-  if (popover) {
-    popover.classList.remove('word-popover--morphing');
+function cancelPopoverAnim() {
+  if (activePopAnim) {
+    try {
+      activePopAnim.cancel();
+    } catch {
+      // Ignore already finished/cancelled animations
+    }
+    activePopAnim = null;
   }
 }
 
-function runWithMorph(popover, fn) {
-  if (!popover) {
-    fn();
-    return;
+function shouldAnimatePopover(popover) {
+  if (!popover || typeof popover.animate !== 'function') return false;
+  if (document.documentElement.classList.contains('theme-switching')) return false;
+  try {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+  } catch {
+    // ignore
   }
-  clearMorphState(popover);
-  popover.classList.add('word-popover--morphing');
-  fn();
-  morphTimer = window.setTimeout(() => {
-    morphTimer = null;
-    popover.classList.remove('word-popover--morphing');
-  }, 380);
+  return true;
+}
+
+function animatePopoverOpen(popover, placeAbove = true) {
+  cancelPopoverAnim();
+  if (!shouldAnimatePopover(popover)) return;
+
+  const dy = placeAbove ? 7 : -7;
+  popover.style.transformOrigin = placeAbove ? 'center bottom' : 'center top';
+  const anim = popover.animate(
+    [
+      { opacity: 0, transform: `translate3d(0, ${dy}px, 0) scale(0.965)` },
+      { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+    ],
+    { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+  );
+  activePopAnim = anim;
+  anim.onfinish = () => {
+    if (activePopAnim === anim) activePopAnim = null;
+  };
+  anim.oncancel = () => {
+    if (activePopAnim === anim) activePopAnim = null;
+  };
+}
+
+function animatePopoverMorph(popover, beforeRect, afterRect) {
+  cancelPopoverAnim();
+  if (!shouldAnimatePopover(popover)) return;
+  if (!beforeRect || !afterRect || beforeRect.width <= 0 || afterRect.width <= 0) return;
+
+  const rawDx = (beforeRect.left + beforeRect.width / 2) - (afterRect.left + afterRect.width / 2);
+  const rawDy = (beforeRect.top + beforeRect.height / 2) - (afterRect.top + afterRect.height / 2);
+  const dx = Math.max(-44, Math.min(44, rawDx * 0.55));
+  const dy = Math.max(-36, Math.min(36, rawDy * 0.55));
+  const isExpanding = afterRect.width >= beforeRect.width;
+  const startScale = isExpanding ? 0.93 : 1.04;
+
+  popover.style.transformOrigin = 'center center';
+  const anim = popover.animate(
+    [
+      { opacity: 0.55, transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${startScale})` },
+      { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+    ],
+    { duration: 250, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+  );
+  activePopAnim = anim;
+  anim.onfinish = () => {
+    if (activePopAnim === anim) activePopAnim = null;
+  };
+  anim.oncancel = () => {
+    if (activePopAnim === anim) activePopAnim = null;
+  };
 }
 
 export function closeWordPopover() {
@@ -160,13 +209,14 @@ export function closeWordPopover() {
 
   const popover = document.getElementById('word-popover');
   const backdrop = document.getElementById('word-popover-backdrop');
-  clearMorphState(popover);
+  cancelPopoverAnim();
   if (popover) {
     popover.hidden = true;
     popover.classList.remove('word-popover--expanded', 'word-popover--centered', 'word-popover--above', 'word-popover--below');
     popover.style.removeProperty('--exp-width');
     popover.style.left = '';
     popover.style.top = '';
+    popover.style.transformOrigin = '';
     popover.innerHTML = '';
   }
   if (backdrop) {
@@ -238,10 +288,10 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
     bookTitle: book?.title || '',
   };
 
-  // Hide backdrop, cancel any previous morph so new word snaps directly, ensure compact classes
+  // Hide backdrop, cancel any prior animation so new word snaps cleanly, ensure compact classes
   const backdrop = document.getElementById('word-popover-backdrop');
   if (backdrop) backdrop.hidden = true;
-  clearMorphState(popover);
+  cancelPopoverAnim();
   popover.classList.remove('word-popover--expanded', 'word-popover--centered');
   popover.style.removeProperty('--exp-width');
 
@@ -262,10 +312,11 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
   }
   currentContext.lemma = activeWordData.lemma || currentContext.lemma;
 
-  // Render compact popover IMMEDIATELY (0ms!)
+  // Render compact popover IMMEDIATELY (0ms!) and animate GPU open cleanly
   renderCompactPopover(popover);
   popover.hidden = false;
-  positionPopover(popover, wordEl, false);
+  const openPos = positionPopover(popover, wordEl, false);
+  animatePopoverOpen(popover, openPos ? openPos.placeAbove : true);
 
   // Fast fallback ONLY when word wasn't in quick-dict / chapter cache yet
   if (quickLoading) {
@@ -373,10 +424,7 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
           }
         }
       } else if (activeState === 'expanded' && !popover.hidden) {
-        renderExpandedPopover(popover);
-        if (!isCenteredMode && activeAnchorEl) {
-          positionPopover(popover, activeAnchorEl, true);
-        }
+        updateExpandedInPlace(popover);
       }
       return activeWordData;
     })
@@ -479,16 +527,13 @@ export async function openWordDrawer(rawWord, opts = {}) {
     savedVocabId = match?.id || null;
 
     if (activeState === 'expanded' && !popover.hidden) {
-      renderExpandedPopover(popover);
-      if (!isCenteredMode && activeAnchorEl) {
-        positionPopover(popover, activeAnchorEl, true);
-      }
+      updateExpandedInPlace(popover);
     }
   } catch {
     if (seq !== lookupSeq) return;
     activeDetailsLoaded = true;
     if (activeState === 'expanded' && !popover.hidden) {
-      renderExpandedPopover(popover);
+      updateExpandedInPlace(popover);
     }
   }
 }
@@ -496,24 +541,38 @@ export async function openWordDrawer(rawWord, opts = {}) {
 export { openWordDrawer as openWordDrawerForWord };
 
 /* =========================================================================
- * Expand / Collapse Transitions
+ * Expand / Collapse GPU Transitions
  * ========================================================================= */
+
+function capturePopoverBox(popover) {
+  cancelPopoverAnim();
+  const rect = popover.getBoundingClientRect();
+  return {
+    left: rect.left,
+    top: rect.top,
+    width: popover.offsetWidth || rect.width,
+    height: popover.offsetHeight || rect.height,
+  };
+}
 
 function expandCurrentPopover() {
   const popover = document.getElementById('word-popover');
   if (!popover || !activeWordData) return;
 
-  runWithMorph(popover, () => {
-    activeState = 'expanded';
-    activeTab = 'meanings';
-    popover.classList.add('word-popover--expanded');
-    popover.classList.remove('word-popover--centered');
+  const beforeRect = capturePopoverBox(popover);
 
-    renderExpandedPopover(popover);
-    if (activeAnchorEl) {
-      positionPopover(popover, activeAnchorEl, true);
-    }
-  });
+  activeState = 'expanded';
+  activeTab = 'meanings';
+  popover.classList.add('word-popover--expanded');
+  popover.classList.remove('word-popover--centered');
+
+  renderExpandedPopover(popover);
+  const afterPos = activeAnchorEl ? positionPopover(popover, activeAnchorEl, true) : null;
+  if (afterPos) {
+    animatePopoverMorph(popover, beforeRect, afterPos);
+  } else if (window.innerWidth <= 600) {
+    animatePopoverOpen(popover, true);
+  }
 
   lazyTranslateContextSentence(lookupSeq);
 }
@@ -525,13 +584,16 @@ function collapseCurrentPopover() {
     return;
   }
 
-  runWithMorph(popover, () => {
-    activeState = 'compact';
-    popover.classList.remove('word-popover--expanded', 'word-popover--centered');
-    popover.style.removeProperty('--exp-width');
-    renderCompactPopover(popover);
-    positionPopover(popover, activeAnchorEl, false);
-  });
+  const beforeRect = capturePopoverBox(popover);
+
+  activeState = 'compact';
+  popover.classList.remove('word-popover--expanded', 'word-popover--centered');
+  popover.style.removeProperty('--exp-width');
+  renderCompactPopover(popover);
+  const afterPos = positionPopover(popover, activeAnchorEl, false);
+  if (afterPos) {
+    animatePopoverMorph(popover, beforeRect, afterPos);
+  }
 }
 
 function lazyTranslateContextSentence(seq) {
@@ -662,60 +724,90 @@ function isVerbPrimaryForData(data) {
   );
 }
 
-function computeExpandedWidth(data, tab = activeTab) {
-  let width = 530;
-
-  if (tab === 'meanings') {
-    const meanings = Array.isArray(data?.meanings) ? data.meanings : [];
-    const examples = Array.isArray(data?.examples) ? data.examples : [];
-    let maxLen = 0;
-
-    for (const m of meanings) {
-      for (const d of m.definitions || []) {
-        maxLen = Math.max(
-          maxLen,
-          String(d.en || '').length,
-          String(d.ru || '').length,
-          String(d.exampleEn || '').length
-        );
-      }
-    }
-    for (const ex of examples) {
-      maxLen = Math.max(maxLen, String(ex?.en || '').length, String(ex?.ru || '').length);
-    }
-
-    width = maxLen > 75 ? 560 : 530;
-  } else if (tab === 'grammar') {
-    const hasVerb = Boolean(data?.grammar?.verb);
-    const hasNounOrAdj = Boolean(data?.grammar?.noun || data?.grammar?.adjective);
-    if (hasVerb && (isVerbPrimaryForData(data) || !hasNounOrAdj)) {
-      const v = normalizeVerbGrammar(data.grammar.verb);
-      const forms = [v.base, v.past, v.participle, v.gerund, v.thirdPerson]
-        .filter(Boolean)
-        .map((s) => String(s));
-      const maxFormLen = forms.reduce((acc, f) => Math.max(acc, f.length), 0);
-      width = Math.min(590, Math.max(520, 390 + maxFormLen * 14));
-    } else {
-      width = 490;
-    }
-  } else if (tab === 'phrasal') {
-    width = 540;
-  } else if (tab === 'ai') {
-    const key = getCurrentAiKey();
-    const hasAiResult = Boolean(
-      (aiState.data && aiState.forKey === key) || aiSessionCache.has(key)
-    );
-    width = hasAiResult ? 540 : 490;
+function computeWordExpandedWidth(data) {
+  if (data?.grammar?.verb) {
+    const v = normalizeVerbGrammar(data.grammar.verb);
+    const forms = [v.base, v.past, v.participle, v.gerund, v.thirdPerson]
+      .filter(Boolean)
+      .map((s) => String(s));
+    const maxFormLen = forms.reduce((acc, f) => Math.max(acc, f.length), 0);
+    return Math.max(480, Math.min(600, Math.max(540, 400 + maxFormLen * 15)));
   }
 
-  return Math.max(480, Math.min(600, Math.round(width)));
+  const hasRichContent =
+    (Array.isArray(data?.meanings) && data.meanings.length > 0) ||
+    (Array.isArray(data?.examples) && data.examples.length > 0) ||
+    (Array.isArray(data?.phrasalVerbs) && data.phrasalVerbs.length > 0);
+
+  return hasRichContent ? 540 : 500;
 }
 
 function applyExpandedWidth(popover) {
-  if (!popover || activeState !== 'expanded') return 530;
-  const width = computeExpandedWidth(activeWordData, activeTab);
+  if (!popover || activeState !== 'expanded') return 540;
+  const width = computeWordExpandedWidth(activeWordData);
   popover.style.setProperty('--exp-width', `${width}px`);
   return width;
+}
+
+function renderTabsMarkup(tabs) {
+  return tabs
+    .map(
+      (t) => `
+      <button type="button" class="drawer-tab ${activeTab === t.id ? 'is-active' : ''}" data-pop-tab="${t.id}" role="tab">
+        ${escapeHtml(t.label)}${t.count ? `<span class="drawer-tab__count">${t.count}</span>` : ''}
+      </button>
+    `
+    )
+    .join('');
+}
+
+/**
+ * Quietly hydrate expanded popover in-place when background `lookupWord()` finishes,
+ * without re-rendering the header, altering width/position, or triggering any jump.
+ */
+function updateExpandedInPlace(popover) {
+  if (!popover || popover.hidden || activeState !== 'expanded') return;
+  const data = activeWordData || {};
+
+  // Update tab strip cleanly if available tabs/counts changed
+  const tabs = getVisibleTabs(data);
+  if (!tabs.some((t) => t.id === activeTab)) {
+    activeTab = 'meanings';
+  }
+  const tabsEl = popover.querySelector('.drawer-tabs');
+  if (tabsEl) {
+    const nextTabsHTML = renderTabsMarkup(tabs);
+    if (tabsEl.innerHTML !== nextTabsHTML) {
+      tabsEl.innerHTML = nextTabsHTML;
+    }
+  }
+
+  // Fill in missing translation / IPA / lemma / saved state quietly
+  const trEl = popover.querySelector('.word-popover__exp-tr');
+  if (trEl && data.quickTranslation && (!trEl.textContent || trEl.textContent === 'Переводим...' || trEl.textContent === 'Перевод не найден')) {
+    trEl.textContent = data.quickTranslation;
+  }
+
+  const ipaUS = data.phonetics?.us || data.phonetic || '';
+  const ipaUK = data.phonetics?.uk && data.phonetics.uk !== ipaUS ? data.phonetics.uk : '';
+  const ipaText = ipaUS && ipaUK ? `US ${ipaUS} · UK ${ipaUK}` : (ipaUS || ipaUK || '');
+  if (ipaText) {
+    const subRow = popover.querySelector('.word-popover__exp-sub');
+    let ipaEl = subRow?.querySelector('.word-popover__exp-ipa');
+    if (!ipaEl && subRow) {
+      ipaEl = document.createElement('span');
+      ipaEl.className = 'word-popover__exp-ipa';
+      const badgeEl = subRow.querySelector('.form-badge');
+      if (badgeEl) subRow.insertBefore(ipaEl, badgeEl);
+      else subRow.appendChild(ipaEl);
+    }
+    if (ipaEl && !ipaEl.textContent) {
+      ipaEl.textContent = ipaText;
+    }
+  }
+
+  syncSavedButtonsInPopover(popover);
+  updateExpandedBodyOnly();
 }
 
 /* =========================================================================
@@ -782,15 +874,7 @@ function renderExpandedPopover(popover) {
     </div>
 
     <div class="drawer-tabs" role="tablist">
-      ${tabs
-        .map(
-          (t) => `
-          <button type="button" class="drawer-tab ${activeTab === t.id ? 'is-active' : ''}" data-pop-tab="${t.id}" role="tab">
-            ${escapeHtml(t.label)}${t.count ? `<span class="drawer-tab__count">${t.count}</span>` : ''}
-          </button>
-        `
-        )
-        .join('')}
+      ${renderTabsMarkup(tabs)}
     </div>
 
     <div class="word-popover__exp-body" id="word-popover-exp-body">
@@ -1398,14 +1482,7 @@ async function runAiExplanation() {
     };
   }
   if (activeState === 'expanded' && activeTab === 'ai') {
-    const popover = document.getElementById('word-popover');
-    runWithMorph(popover, () => {
-      applyExpandedWidth(popover);
-      updateExpandedBodyOnly();
-      if (popover && !isCenteredMode && activeAnchorEl) {
-        positionPopover(popover, activeAnchorEl, true);
-      }
-    });
+    updateExpandedBodyOnly();
   }
 }
 
@@ -1440,13 +1517,8 @@ function bindPopoverEvents(popover) {
         popover.querySelectorAll('[data-pop-tab]').forEach((b) =>
           b.classList.toggle('is-active', b.dataset.popTab === activeTab)
         );
-        runWithMorph(popover, () => {
-          applyExpandedWidth(popover);
-          updateExpandedBodyOnly();
-          if (!isCenteredMode && activeAnchorEl) {
-            positionPopover(popover, activeAnchorEl, true);
-          }
-        });
+        // Outer card width & position remain 100% locked across tabs; only inner body crossfades
+        updateExpandedBodyOnly();
         // Auto-run AI immediately ONLY when user explicitly clicks into the ✦ AI tab
         if (activeTab === 'ai' && hasAiConfigured()) {
           const aiKey = getCurrentAiKey();
@@ -1585,7 +1657,7 @@ function positionPopover(popover, anchorEl, expanded = false) {
   if (isCenteredMode) {
     popover.style.left = '';
     popover.style.top = '';
-    return;
+    return null;
   }
 
   // On narrow mobile screens, expanded popover docks cleanly via CSS above bottom dock
@@ -1593,8 +1665,11 @@ function positionPopover(popover, anchorEl, expanded = false) {
     popover.style.left = '';
     popover.style.top = '';
     popover.classList.remove('word-popover--above', 'word-popover--below');
-    return;
+    return null;
   }
+
+  // Cancel any active GPU transform animation so layout measurements are 100% exact
+  cancelPopoverAnim();
 
   const margin = expanded ? 16 : 12;
   const gap = expanded ? 8 : 10;
@@ -1606,22 +1681,12 @@ function positionPopover(popover, anchorEl, expanded = false) {
   const vw = window.innerWidth;
 
   const rect = anchorEl.getBoundingClientRect();
-  const popRect = popover.getBoundingClientRect();
-  const effectiveWidth = expanded
-    ? Math.min(computeExpandedWidth(activeWordData, activeTab), vw - margin * 2)
-    : popRect.width;
+  const popW = popover.offsetWidth;
+  const popH = popover.offsetHeight;
 
   const anchorCenterX = rect.left + rect.width / 2;
-  let left;
-
-  if (expanded) {
-    // Center adaptive-width expanded popover cleanly near clicked word & clamped inside viewport
-    left = anchorCenterX - effectiveWidth / 2;
-    left = Math.max(margin, Math.min(left, vw - effectiveWidth - margin));
-  } else {
-    left = anchorCenterX - effectiveWidth / 2;
-    left = Math.max(margin, Math.min(left, vw - effectiveWidth - margin));
-  }
+  let left = anchorCenterX - popW / 2;
+  left = Math.max(margin, Math.min(left, vw - popW - margin));
 
   const spaceAbove = rect.top - topBound;
   const spaceBelow = bottomBound - rect.bottom;
@@ -1630,32 +1695,36 @@ function positionPopover(popover, anchorEl, expanded = false) {
   let top;
 
   if (expanded) {
-    if (spaceBelow >= popRect.height + gap) {
+    if (spaceBelow >= popH + gap) {
       placeAbove = false;
       top = rect.bottom + gap;
-    } else if (spaceAbove >= popRect.height + gap) {
+    } else if (spaceAbove >= popH + gap) {
       placeAbove = true;
-      top = rect.top - popRect.height - gap;
+      top = rect.top - popH - gap;
     } else if (spaceBelow >= spaceAbove) {
       placeAbove = false;
-      top = Math.max(topBound, bottomBound - popRect.height);
+      top = Math.max(topBound, bottomBound - popH);
     } else {
       placeAbove = true;
       top = topBound;
     }
   } else {
-    placeAbove = spaceAbove >= popRect.height + gap || (spaceAbove > spaceBelow && spaceBelow < popRect.height + gap);
-    top = placeAbove ? rect.top - popRect.height - gap : rect.bottom + gap;
+    placeAbove = spaceAbove >= popH + gap || (spaceAbove > spaceBelow && spaceBelow < popH + gap);
+    top = placeAbove ? rect.top - popH - gap : rect.bottom + gap;
   }
 
-  top = Math.max(topBound, Math.min(top, Math.max(topBound, bottomBound - popRect.height)));
-  const arrowLeft = Math.max(20, Math.min(popRect.width - 20, anchorCenterX - left));
+  top = Math.max(topBound, Math.min(top, Math.max(topBound, bottomBound - popH)));
+  const finalLeft = Math.round(left);
+  const finalTop = Math.round(top);
+  const arrowLeft = Math.max(20, Math.min(popW - 20, anchorCenterX - finalLeft));
 
   popover.classList.toggle('word-popover--above', placeAbove);
   popover.classList.toggle('word-popover--below', !placeAbove);
-  popover.style.left = `${Math.round(left)}px`;
-  popover.style.top = `${Math.round(top)}px`;
+  popover.style.left = `${finalLeft}px`;
+  popover.style.top = `${finalTop}px`;
   popover.style.setProperty('--arrow-left', `${Math.round(arrowLeft)}px`);
+
+  return { placeAbove, left: finalLeft, top: finalTop, width: popW, height: popH };
 }
 
 /* =========================================================================

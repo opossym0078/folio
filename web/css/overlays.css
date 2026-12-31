@@ -17,17 +17,8 @@
   color: var(--ink);
   overflow: visible;
   transform-origin: center top;
-  transition: width 320ms var(--ease-spring-soft), max-height 340ms var(--ease-spring-soft);
-}
-
-.word-popover.word-popover--morphing {
-  transition: width 340ms var(--ease-spring-soft), max-height 360ms var(--ease-spring-soft),
-              left 320ms var(--ease-spring-soft), top 320ms var(--ease-spring-soft),
-              border-radius 300ms ease, box-shadow 300ms ease;
-}
-
-.word-popover:not([hidden]) {
-  animation: folioPopIn 280ms var(--ease-spring-soft);
+  transition: none;
+  will-change: transform, opacity;
 }
 
 .word-popover--above {
@@ -60,7 +51,7 @@
 }
 
 .word-popover--centered:not([hidden]) {
-  animation: folioModalIn 280ms var(--ease-spring-soft);
+  animation: folioModalIn 240ms var(--ease-out-expo);
 }
 
 /* Optional subtle arrow pointer */
@@ -395,6 +386,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 14px 16px 18px;
   display: flex;
   flex-direction: column;
@@ -402,7 +394,8 @@
 }
 
 .word-popover__exp-body > * {
-  animation: folioFadeUp 260ms var(--ease-spring-soft);
+  animation: folioTabFade 200ms var(--ease-out-expo);
+  overflow-anchor: none;
 }
 
 /* --------------------------------------------------------------------------
@@ -490,7 +483,7 @@
 
 .drawer-backdrop:not([hidden]),
 .modal-backdrop:not([hidden]) {
-  animation: folioBackdropIn 240ms ease;
+  animation: folioBackdropIn 180ms ease;
 }
 
 .drawer-backdrop {
@@ -1124,7 +1117,8 @@
 .tense-list-compact {
   display: flex;
   flex-direction: column;
-  animation: folioFadeUp 260ms var(--ease-spring-soft);
+  animation: folioTabFade 200ms var(--ease-out-expo);
+  overflow-anchor: none;
 }
 
 .tense-item {
@@ -2198,7 +2192,7 @@ details.secondary-verb-details[open] > summary::after {
 }
 
 .settings-modal:not([hidden]) {
-  animation: folioModalIn 280ms var(--ease-spring-soft);
+  animation: folioModalIn 230ms var(--ease-out-expo);
 }
 
 .settings-modal__header {
@@ -2300,7 +2294,7 @@ details.secondary-verb-details[open] > summary::after {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  animation: folioFadeUp 250ms var(--ease-spring-soft);
+  animation: folioTabFade 200ms var(--ease-out-expo);
 }
 
 .settings-pane__header {
