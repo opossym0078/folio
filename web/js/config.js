@@ -355,11 +355,18 @@ export async function registerAppServiceWorker() {
     }
   };
 
+  const currentSwVersion =
+    BUNDLE_HASH && BUNDLE_HASH !== 'dev'
+      ? `${APP_VERSION}-${BUNDLE_HASH.slice(0, 10)}`
+      : APP_VERSION;
+
   navigator.serviceWorker.addEventListener('message', (event) => {
     const data = event.data;
     if (!data || data.type !== 'SW_ACTIVATED') return;
     const incomingVersion = data.version || APP_VERSION;
-    if (hadInitialController || updateFoundAfterClaim || incomingVersion !== APP_VERSION) {
+    const isDifferentVersion =
+      incomingVersion !== APP_VERSION && incomingVersion !== currentSwVersion;
+    if (hadInitialController || updateFoundAfterClaim || isDifferentVersion) {
       notifyUpdateReady(incomingVersion);
     }
   });
