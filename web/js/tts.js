@@ -1,23 +1,77 @@
 /**
- * Folio — Hybrid Text-to-Speech & Pronunciation Engine
- * Cascade: Local Neural Edge TTS (/api/tts) -> Dictionary native speaker MP3 -> Browser Web Speech API
+ * Folio — Instant 0ms Text-to-Speech & Pronunciation Engine
+ * Zero-await synchronous Web Speech playback in autonomous PWA mode (preserves mobile gesture
+ * activation), RAM LRU cache for neural Edge TTS, and native dictionary MP3 playback on demand.
  */
 
 import { getSettings, getApiBase, isBackendOnline, getBackendFeatures } from './config.js';
 
 // ---------------------------------------------------------------------------
-// Internal Playback & Voice State
+// Internal Playback & Pre-Cached Voice State
 // ---------------------------------------------------------------------------
 
 let playbackToken = 0;
 let currentAudio = null;
 let currentAbortController = null;
 
-// Small LRU cache of Edge TTS blob URLs for instant replay of words/sentences
-const MAX_BLOB_CACHE = 40;
+// Small LRU cache of Edge TTS blob URLs for instant 0ms replay
+const MAX_BLOB_CACHE = 48;
 const ttsBlobCache = new Map();
 
 let cachedVoices = [];
+const bestVoiceCache = { us: null, uk: null };
+let voicesListenerAttached = false;
+
+function scoreVoice(voice, accent) {
+  const lang = String(voice.lang || '').replace('_', '-').toLowerCase();
+  if (!lang.startsWith('en')) return -1;
+
+  const targetLang = accent === 'uk' ? 'en-gb' : 'en-us';
+  let score = 0;
+  if (lang === targetLang) score += 100;
+  else if (lang.startsWith(targetLang)) score += 90;
+  else score += 20;
+
+  const name = String(voice.name || '');
+  if (/natural|neural|online/i.test(name)) score += 60;
+  if (accent === 'uk' && /google uk english|sonia|libby|ryan|daniel|serena|arthur|martha/i.test(name)) {
+    score += 55;
+  } else if (accent !== 'uk' && /google us english|aria|jenny|guy|samantha|alex|ava|allison/i.test(name)) {
+    score += 55;
+  } else if (/google/i.test(name)) {
+    score += 45;
+  } else if (/microsoft/i.test(name)) {
+    score += 40;
+  } else if (/samantha|daniel|karen|moira|alex|serena/i.test(name)) {
+    score += 35;
+  }
+
+  if (voice.localService) score += 2;
+  return score;
+}
+
+function recomputeBestVoices() {
+  let bestUs = null;
+  let bestUsScore = -1;
+  let bestUk = null;
+  let bestUkScore = -1;
+
+  for (const voice of cachedVoices) {
+    const usScore = scoreVoice(voice, 'us');
+    if (usScore > bestUsScore) {
+      bestUsScore = usScore;
+      bestUs = voice;
+    }
+    const ukScore = scoreVoice(voice, 'uk');
+    if (ukScore > bestUkScore) {
+      bestUkScore = ukScore;
+      bestUk = voice;
+    }
+  }
+
+  bestVoiceCache.us = bestUs;
+  bestVoiceCache.uk = bestUk;
+}
 
 function refreshVoices() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -25,20 +79,35 @@ function refreshVoices() {
     const list = window.speechSynthesis.getVoices();
     if (Array.isArray(list) && list.length > 0) {
       cachedVoices = list;
+      recomputeBestVoices();
     }
   } catch {
     // Ignore browser quirks
   }
 }
 
-if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-  refreshVoices();
-  try {
-    window.speechSynthesis.addEventListener?.('voiceschanged', refreshVoices);
-  } catch {
-    window.speechSynthesis.onvoiceschanged = refreshVoices;
+/**
+ * Eagerly query speechSynthesis voices and pre-cache the best en-US and en-GB voices in RAM
+ * for 0ms synchronous voice selection on click.
+ */
+export function preloadVoices() {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return { us: null, uk: null };
   }
+  refreshVoices();
+  if (!voicesListenerAttached) {
+    voicesListenerAttached = true;
+    try {
+      window.speechSynthesis.addEventListener?.('voiceschanged', refreshVoices);
+    } catch {
+      window.speechSynthesis.onvoiceschanged = refreshVoices;
+    }
+  }
+  return { us: bestVoiceCache.us, uk: bestVoiceCache.uk };
 }
+
+// Warm up voices automatically on module load
+preloadVoices();
 
 function clamp(val, min, max, fallback) {
   const n = Number(val);
@@ -51,10 +120,13 @@ function apiUrl(path) {
   return `${base}${path}`;
 }
 
+function ttsCacheKey(text, accent, rate) {
+  return `${accent}|${rate.toFixed(2)}|${text}`;
+}
+
 function getCachedBlobUrl(key) {
   if (!ttsBlobCache.has(key)) return null;
   const url = ttsBlobCache.get(key);
-  // Refresh LRU recency
   ttsBlobCache.delete(key);
   ttsBlobCache.set(key, url);
   return url;
@@ -77,47 +149,21 @@ function setCachedBlobUrl(key, url) {
   }
 }
 
-function pickBestVoice(accent = 'us') {
-  refreshVoices();
-  const voices = cachedVoices;
-  if (!voices || voices.length === 0) return null;
-
-  const targetLang = accent === 'uk' ? 'en-gb' : 'en-us';
-  let best = null;
-  let bestScore = -1;
-
-  for (const voice of voices) {
-    const lang = String(voice.lang || '').replace('_', '-').toLowerCase();
-    if (!lang.startsWith('en')) continue;
-
-    let score = 0;
-    if (lang === targetLang) score += 100;
-    else if (lang.startsWith(targetLang)) score += 90;
-    else if (lang.startsWith('en')) score += 20;
-
-    const name = String(voice.name || '');
-    if (/natural|neural|online/i.test(name)) score += 60;
-    if (accent === 'uk' && /google uk english|sonia|libby|ryan|daniel|serena|arthur|martha/i.test(name)) {
-      score += 55;
-    } else if (accent !== 'uk' && /google us english|aria|jenny|guy|samantha|alex|ava|allison/i.test(name)) {
-      score += 55;
-    } else if (/google/i.test(name)) {
-      score += 45;
-    } else if (/microsoft/i.test(name)) {
-      score += 40;
-    } else if (/samantha|daniel|karen|moira|alex|serena/i.test(name)) {
-      score += 35;
-    }
-
-    if (voice.localService) score += 2;
-
-    if (score > bestScore) {
-      bestScore = score;
-      best = voice;
-    }
+function getPreCachedVoice(accent = 'us') {
+  const key = accent === 'uk' ? 'uk' : 'us';
+  if (!bestVoiceCache[key]) {
+    refreshVoices();
   }
+  return bestVoiceCache[key] || null;
+}
 
-  return best;
+function isAccentMismatchUrl(audioUrl, explicitAccent) {
+  if (!explicitAccent || !audioUrl) return false;
+  const lowUrl = String(audioUrl).toLowerCase();
+  return (
+    (explicitAccent === 'uk' && /(-us\.mp3|\/us\/)/.test(lowUrl)) ||
+    (explicitAccent === 'us' && /(-uk\.mp3|-gb\.mp3|\/uk\/|\/gb\/)/.test(lowUrl))
+  );
 }
 
 function playAudioElement(url, playbackRate, token) {
@@ -153,7 +199,7 @@ function playAudioElement(url, playbackRate, token) {
       if (playPromise && typeof playPromise.then === 'function') {
         playPromise.then(
           () => {
-            // Started successfully; wait for ended/error or next stopSpeech
+            // Started successfully
           },
           () => {
             if (currentAudio === audio) currentAudio = null;
@@ -168,7 +214,7 @@ function playAudioElement(url, playbackRate, token) {
 }
 
 async function fetchBackendTtsAudio(text, accent, rate, token, timeoutMs = 5000) {
-  const key = `${accent}|${rate.toFixed(2)}|${text}`;
+  const key = ttsCacheKey(text, accent, rate);
   const cachedUrl = getCachedBlobUrl(key);
   if (cachedUrl) {
     return playAudioElement(cachedUrl, 1.0, token);
@@ -210,7 +256,11 @@ async function fetchBackendTtsAudio(text, accent, rate, token, timeoutMs = 5000)
   }
 }
 
-function speakViaWebSpeech(text, accent, rate, token) {
+/**
+ * Calls window.speechSynthesis.speak() SYNCHRONOUSLY inside Promise constructor (0ms delay,
+ * preserves iOS/Android/desktop user-gesture activation).
+ */
+function speakViaWebSpeechSync(text, accent, rate, token) {
   return new Promise((resolve) => {
     if (
       typeof window === 'undefined' ||
@@ -230,18 +280,21 @@ function speakViaWebSpeech(text, accent, rate, token) {
     };
 
     try {
-      window.speechSynthesis.cancel();
+      const ss = window.speechSynthesis;
+      if (ss.speaking || ss.pending) {
+        ss.cancel();
+      }
       const utterance = new window.SpeechSynthesisUtterance(text);
       utterance.lang = accent === 'uk' ? 'en-GB' : 'en-US';
       utterance.rate = clamp(rate, 0.6, 1.4, 0.95);
 
-      const voice = pickBestVoice(accent);
+      const voice = getPreCachedVoice(accent);
       if (voice) utterance.voice = voice;
 
       utterance.onend = () => finish(true);
       utterance.onerror = () => finish(false);
 
-      window.speechSynthesis.speak(utterance);
+      ss.speak(utterance);
     } catch {
       finish(false);
     }
@@ -253,7 +306,7 @@ function speakViaWebSpeech(text, accent, rate, token) {
 // ---------------------------------------------------------------------------
 
 /**
- * Stop any currently playing audio or browser speech synthesis immediately.
+ * Stop any currently playing audio or browser speech synthesis immediately (synchronous).
  */
 export function stopSpeech() {
   playbackToken += 1;
@@ -281,7 +334,10 @@ export function stopSpeech() {
 
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
-      window.speechSynthesis.cancel();
+      const ss = window.speechSynthesis;
+      if (ss.speaking || ss.pending) {
+        ss.cancel();
+      }
     } catch {
       // Ignore
     }
@@ -289,14 +345,19 @@ export function stopSpeech() {
 }
 
 /**
- * Speak a single word with smart cascade:
- * 1) Local neural Edge TTS (/api/tts) when backend online
- * 2) Dictionary native speaker MP3 (audioUrl)
- * 3) Browser Web Speech API with best en-US / en-GB voice
+ * Speak a single word with 0ms latency:
+ * - Synchronous stopSpeech()
+ * - preferNativeAudio === true (expanded US/UK buttons): audioUrl -> /api/tts -> Web Speech
+ * - Default (tap on word in reader):
+ *   1) Cached /api/tts RAM Blob (0ms)
+ *   2) Online local backend /api/tts (Edge TTS, cached in RAM)
+ *   3) Autonomous PWA: IMMEDIATELY & SYNCHRONOUSLY calls speechSynthesis.speak() with pre-cached
+ *      US/UK voice — ZERO await before .speak()!
+ * Always returns a Promise<boolean> that never rejects.
  */
-export async function speakWord(word, { audioUrl = null, accent, rate } = {}) {
+export function speakWord(word, { audioUrl = null, accent, rate, preferNativeAudio = false } = {}) {
   const clean = String(word || '').replace(/\s+/g, ' ').trim();
-  if (!clean) return false;
+  if (!clean) return Promise.resolve(false);
 
   stopSpeech();
   const token = playbackToken;
@@ -304,43 +365,66 @@ export async function speakWord(word, { audioUrl = null, accent, rate } = {}) {
   const settings = getSettings() || {};
   const resolvedAccent = (accent || settings.accent || 'us') === 'uk' ? 'uk' : 'us';
   const resolvedRate = clamp(rate ?? settings.speechRate, 0.6, 1.4, 0.95);
+  const backendTtsReady = Boolean(isBackendOnline() && getBackendFeatures()?.tts);
 
-  try {
-    // 1. Backend Neural Edge TTS
-    if (isBackendOnline() && getBackendFeatures()?.tts) {
-      const ok = await fetchBackendTtsAudio(clean, resolvedAccent, resolvedRate, token, 5000);
-      if (ok || token !== playbackToken) return ok;
-    }
-
-    // 2. Native dictionary audio MP3 (skip if explicit accent clearly mismatches MP3 locale)
-    if (audioUrl && token === playbackToken) {
-      const lowUrl = String(audioUrl).toLowerCase();
-      const accentMismatch =
-        (accent === 'uk' && /(-us\.mp3|\/us\/)/.test(lowUrl)) ||
-        (accent === 'us' && /(-uk\.mp3|-gb\.mp3|\/uk\/|\/gb\/)/.test(lowUrl));
-      if (!accentMismatch) {
-        const mp3Rate = clamp(resolvedRate, 0.7, 1.3, 1.0);
-        const ok = await playAudioElement(audioUrl, mp3Rate, token);
-        if (ok || token !== playbackToken) return ok;
+  // Branch A: Explicit US/UK button inside expanded card -> prefer native MP3 -> /api/tts -> Web Speech
+  if (preferNativeAudio) {
+    return (async () => {
+      try {
+        if (audioUrl && !isAccentMismatchUrl(audioUrl, accent) && token === playbackToken) {
+          const mp3Rate = clamp(resolvedRate, 0.7, 1.3, 1.0);
+          const ok = await playAudioElement(audioUrl, mp3Rate, token);
+          if (ok || token !== playbackToken) return ok;
+        }
+        if (backendTtsReady && token === playbackToken) {
+          const ok = await fetchBackendTtsAudio(clean, resolvedAccent, resolvedRate, token, 5000);
+          if (ok || token !== playbackToken) return ok;
+        }
+        if (token !== playbackToken) return false;
+        return await speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, token);
+      } catch {
+        return false;
       }
-    }
-
-    // 3. Browser Web Speech API fallback
-    if (token !== playbackToken) return false;
-    return await speakViaWebSpeech(clean, resolvedAccent, resolvedRate, token);
-  } catch {
-    return false;
+    })();
   }
+
+  // Branch B: Default reader tap -> 0ms RAM Blob -> Backend /api/tts -> SYNCHRONOUS Web Speech (ZERO await!)
+  const cachedBlobUrl = getCachedBlobUrl(ttsCacheKey(clean, resolvedAccent, resolvedRate));
+  if (cachedBlobUrl) {
+    return playAudioElement(cachedBlobUrl, 1.0, token).catch(() => false);
+  }
+
+  if (backendTtsReady) {
+    return (async () => {
+      try {
+        const ok = await fetchBackendTtsAudio(clean, resolvedAccent, resolvedRate, token, 5000);
+        if (ok || token !== playbackToken) return ok;
+        if (audioUrl && !isAccentMismatchUrl(audioUrl, accent) && token === playbackToken) {
+          const mp3Rate = clamp(resolvedRate, 0.7, 1.3, 1.0);
+          const mp3Ok = await playAudioElement(audioUrl, mp3Rate, token);
+          if (mp3Ok || token !== playbackToken) return mp3Ok;
+        }
+        if (token !== playbackToken) return false;
+        return await speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, token);
+      } catch {
+        return false;
+      }
+    })();
+  }
+
+  // Autonomous PWA / GitHub Pages: ZERO await before speechSynthesis.speak()!
+  return speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, token).catch(() => false);
 }
 
 /**
  * Speak a full sentence or paragraph:
- * 1) Local neural Edge TTS (/api/tts) when backend online
- * 2) Browser Web Speech API
+ * 1) Cached RAM /api/tts Blob (0ms)
+ * 2) Local neural Edge TTS (/api/tts) when backend online
+ * 3) Synchronous Browser Web Speech API
  */
-export async function speakSentence(text, { accent, rate } = {}) {
+export function speakSentence(text, { accent, rate } = {}) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!clean) return false;
+  if (!clean) return Promise.resolve(false);
 
   stopSpeech();
   const token = playbackToken;
@@ -348,20 +432,27 @@ export async function speakSentence(text, { accent, rate } = {}) {
   const settings = getSettings() || {};
   const resolvedAccent = (accent || settings.accent || 'us') === 'uk' ? 'uk' : 'us';
   const resolvedRate = clamp(rate ?? settings.speechRate, 0.6, 1.4, 0.95);
+  const clipped = clean.slice(0, 800);
 
-  try {
-    if (isBackendOnline() && getBackendFeatures()?.tts) {
-      // Keep Edge TTS query compact and fast
-      const clipped = clean.slice(0, 800);
-      const ok = await fetchBackendTtsAudio(clipped, resolvedAccent, resolvedRate, token, 8000);
-      if (ok || token !== playbackToken) return ok;
-    }
-
-    if (token !== playbackToken) return false;
-    return await speakViaWebSpeech(clean, resolvedAccent, resolvedRate, token);
-  } catch {
-    return false;
+  const cachedBlobUrl = getCachedBlobUrl(ttsCacheKey(clipped, resolvedAccent, resolvedRate));
+  if (cachedBlobUrl) {
+    return playAudioElement(cachedBlobUrl, 1.0, token).catch(() => false);
   }
+
+  if (isBackendOnline() && getBackendFeatures()?.tts) {
+    return (async () => {
+      try {
+        const ok = await fetchBackendTtsAudio(clipped, resolvedAccent, resolvedRate, token, 8000);
+        if (ok || token !== playbackToken) return ok;
+        if (token !== playbackToken) return false;
+        return await speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, token);
+      } catch {
+        return false;
+      }
+    })();
+  }
+
+  return speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, token).catch(() => false);
 }
 
 /**

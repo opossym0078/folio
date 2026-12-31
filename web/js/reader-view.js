@@ -1,12 +1,12 @@
 /**
  * Folio — Interactive Literary Reader View (`#view-reader`)
- * - Word-level clickable tokenization (preserving contractions, hyphens & punctuation)
- * - Single-word popover lookup + accurate containing-sentence extraction
- * - Multi-word phrase selection bar with inline translation, TTS & save
- * - On-demand inline paragraph translation with English audio playback
- * - Two full reading modes: Scroll (chapter flow) & Paginated (CSS multi-column book paging)
- * - TOC & Bookmarks left slide-over drawer
- * - Live `.w--saved` highlight sync on `folio:vocab-changed`
+ * - Fixed Bottom Reading Dock with hairline progress bar & remaining reading time
+ * - Focus / Zen Mode (Z) & Fullscreen Mode (F) with graceful CSS fallback
+ * - Quick Appearance (`Aa`) Popover right above the bottom dock
+ * - Background chapter prewarming for 0ms word translation
+ * - Word-level clickable tokenization with 3-click expanding popover integration
+ * - Multi-word phrase selection bar + on-demand inline paragraph translation
+ * - Scroll & CSS Multi-Column Paginated reading modes + TOC/Bookmarks drawer
  */
 
 import { getSettings, saveSettings } from './config.js';
@@ -18,7 +18,7 @@ import {
   getSavedWordSet,
   saveVocabItem,
 } from './storage.js';
-import { translateText } from './translate-api.js';
+import { translateText, prewarmChapterWords } from './translate-api.js';
 import { speakSentence, stopSpeech } from './tts.js';
 import { normalizeWord, analyzeWordForm } from './morphology.js';
 import {
@@ -40,13 +40,15 @@ let readingMode = 'scroll';
 let savedWordSet = new Set();
 let tocOpen = false;
 let tocTab = 'toc';
-let paraTranslations = new Map(); // `${chIdx}:${pIdx}` -> { text, open }
+let aaPopoverOpen = false;
+let focusMode = false;
+let paraTranslations = new Map();
 let chapterWordOffsets = [];
 let totalBookWords = 1;
 
 let callbacks = {
   onBackToLibrary: () => {},
-  onOpenSettings: () => openSettingsModal(),
+  onOpenSettings: (tab) => openSettingsModal(tab),
 };
 
 let scrollSaveTimer = null;
@@ -100,6 +102,10 @@ export function closeReaderView() {
   active = false;
   tocOpen = false;
 
+  setFocusMode(false, { skipRecalc: true });
+  closeAaPopover();
+  exitFullscreenCleanly();
+
   stopSpeech();
   hideSelectionBar();
   closeTocDrawer();
@@ -122,7 +128,7 @@ export function closeReaderView() {
 }
 
 /* =========================================================================
- * Reader Shell & Toolbar Rendering
+ * Reader Shell & Fixed Bottom Dock Rendering
  * ========================================================================= */
 
 function renderReaderShell() {
@@ -132,18 +138,22 @@ function renderReaderShell() {
   const settings = getSettings();
   const chapter = getCurrentChapter();
   const percent = computeOverallPercent();
+  const progressText = formatProgressPillText(percent);
   const bookmarked = hasBookmarkInCurrentChapter();
+  const isFs = isFullscreenActive();
 
   container.innerHTML = `
     <div class="reader-shell ${settings.highlightSavedWords ? 'reader-show-saved' : ''}" id="reader-shell">
-      <div class="reader-progress-track" aria-hidden="true">
-        <div class="reader-progress-fill" id="reader-progress-fill" style="width: ${percent}%"></div>
-      </div>
+      <div class="reader-stage ${readingMode === 'paginated' ? 'reader-stage--paginated' : ''}" id="reader-stage"></div>
 
-      <div class="reader-toolbar">
+      <div class="reader-toolbar" id="reader-toolbar">
+        <div class="reader-progress-track" aria-hidden="true">
+          <div class="reader-progress-fill" id="reader-progress-fill" style="width: ${percent}%"></div>
+        </div>
+
         <div class="reader-toolbar__inner">
           <div class="reader-toolbar__left">
-            <button type="button" class="reader-back-btn" id="btn-reader-back" aria-label="Назад в библиотеку">
+            <button type="button" class="reader-back-btn" id="btn-reader-back" aria-label="Назад в библиотеку" title="Назад в библиотеку">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <line x1="19" y1="12" x2="5" y2="12"/>
                 <polyline points="12 19 5 12 12 5"/>
@@ -190,16 +200,31 @@ function renderReaderShell() {
               ${settings.autoSpeak ? iconSpeakerOn() : iconSpeakerOff()}
             </button>
 
-            <button type="button" class="reader-tool-btn" id="btn-reader-appearance" title="Шрифт, тема и настройки" aria-label="Настройки чтения">
-              <span style="font-family: var(--font-literata); font-weight: 700; font-size: 14px;">Aa</span>
+            <span class="reader-tool-divider" aria-hidden="true"></span>
+
+            <button type="button" class="reader-tool-btn reader-tool-btn--aa" id="btn-reader-aa"
+              title="Шрифт и тема (Aa)" aria-label="Быстрое оформление">
+              Aa
             </button>
 
-            <span class="reader-percent-pill" id="reader-percent-pill">${percent}%</span>
+            <button type="button" class="reader-tool-btn ${focusMode ? 'is-active' : ''}" id="btn-reader-focus"
+              title="Режим фокуса (Z)" aria-label="Режим фокуса">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+              <span class="reader-tool-btn__label">Фокус</span>
+            </button>
+
+            <button type="button" class="reader-tool-btn ${isFs ? 'is-active' : ''}" id="btn-reader-fullscreen"
+              title="Полный экран (F)" aria-label="Полный экран">
+              ${iconFullscreen(isFs)}
+            </button>
+
+            <span class="reader-percent-pill" id="reader-percent-pill">${escapeHtml(progressText)}</span>
           </div>
         </div>
       </div>
-
-      <div class="reader-stage ${readingMode === 'paginated' ? 'reader-stage--paginated' : ''}" id="reader-stage"></div>
     </div>
   `;
 
@@ -213,6 +238,7 @@ function bindToolbarEvents(container) {
   });
 
   container.querySelector('#btn-reader-toc')?.addEventListener('click', () => {
+    closeAaPopover();
     openTocDrawer('toc');
   });
 
@@ -232,9 +258,276 @@ function bindToolbarEvents(container) {
     showToast(next ? 'Авто-озвучка слов включена' : 'Авто-озвучка слов выключена', 'info');
   });
 
-  container.querySelector('#btn-reader-appearance')?.addEventListener('click', () => {
-    callbacks.onOpenSettings();
+  container.querySelector('#btn-reader-aa')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleAaPopover();
   });
+
+  container.querySelector('#btn-reader-focus')?.addEventListener('click', () => {
+    setFocusMode(!focusMode);
+  });
+
+  container.querySelector('#btn-reader-fullscreen')?.addEventListener('click', () => {
+    toggleFullscreen();
+  });
+
+  const revealBtn = document.getElementById('focus-reveal-btn');
+  if (revealBtn) {
+    revealBtn.onclick = () => setFocusMode(false);
+  }
+}
+
+/* =========================================================================
+ * Quick Appearance (`Aa`) Popover (`#reader-aa-popover`)
+ * ========================================================================= */
+
+function toggleAaPopover() {
+  if (aaPopoverOpen) {
+    closeAaPopover();
+  } else {
+    openAaPopover();
+  }
+}
+
+function openAaPopover() {
+  const pop = document.getElementById('reader-aa-popover');
+  if (!pop) return;
+
+  closeWordPopover();
+  hideSelectionBar();
+
+  aaPopoverOpen = true;
+  renderAaPopoverContent(pop);
+  pop.hidden = false;
+  document.getElementById('btn-reader-aa')?.classList.add('is-active');
+}
+
+function closeAaPopover() {
+  aaPopoverOpen = false;
+  const pop = document.getElementById('reader-aa-popover');
+  if (pop) {
+    pop.hidden = true;
+    pop.innerHTML = '';
+  }
+  document.getElementById('btn-reader-aa')?.classList.remove('is-active');
+}
+
+function renderAaPopoverContent(pop) {
+  const s = getSettings();
+  const lh = Number(s.lineHeight) || 1.75;
+
+  pop.innerHTML = `
+    <div class="aa-popover__header">
+      <div class="aa-popover__title">Оформление чтения</div>
+      <button type="button" class="icon-btn icon-btn--sm" id="btn-aa-close" aria-label="Закрыть">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18"/>
+          <line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="aa-section">
+      <div class="aa-section__label">Тема</div>
+      <div class="aa-themes">
+        <button type="button" class="aa-theme-btn aa-theme-btn--paper ${s.theme === 'paper' ? 'is-active' : ''}" data-aa-theme="paper">
+          <span class="aa-theme-btn__swatch">Aa</span>
+          <span>Бумага</span>
+        </button>
+        <button type="button" class="aa-theme-btn aa-theme-btn--sepia ${s.theme === 'sepia' ? 'is-active' : ''}" data-aa-theme="sepia">
+          <span class="aa-theme-btn__swatch">Aa</span>
+          <span>Сепия</span>
+        </button>
+        <button type="button" class="aa-theme-btn aa-theme-btn--night ${s.theme === 'night' ? 'is-active' : ''}" data-aa-theme="night">
+          <span class="aa-theme-btn__swatch">Aa</span>
+          <span>Ночь</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="aa-section">
+      <div class="aa-section__label">Размер шрифта</div>
+      <div class="aa-stepper">
+        <button type="button" class="aa-stepper__btn" data-aa-size-delta="-1" ${s.fontSize <= 14 ? 'disabled' : ''} aria-label="Уменьшить шрифт">A−</button>
+        <span class="aa-stepper__val" id="aa-size-val">${s.fontSize} px</span>
+        <button type="button" class="aa-stepper__btn" data-aa-size-delta="1" ${s.fontSize >= 28 ? 'disabled' : ''} aria-label="Увеличить шрифт">A+</button>
+      </div>
+    </div>
+
+    <div class="aa-section">
+      <div class="aa-section__label">Шрифт</div>
+      <div class="aa-pills">
+        <button type="button" class="aa-pill ${s.fontFamily === 'serif' || s.fontFamily === 'literata' ? 'is-active' : ''}" data-aa-font="serif" style="font-family: var(--font-literata)">Literata</button>
+        <button type="button" class="aa-pill ${s.fontFamily === 'lora' ? 'is-active' : ''}" data-aa-font="lora" style="font-family: var(--font-lora)">Lora</button>
+        <button type="button" class="aa-pill ${s.fontFamily === 'georgia' ? 'is-active' : ''}" data-aa-font="georgia" style="font-family: var(--font-georgia)">Georgia</button>
+        <button type="button" class="aa-pill ${s.fontFamily === 'sans' ? 'is-active' : ''}" data-aa-font="sans" style="font-family: var(--font-sans)">Inter</button>
+      </div>
+    </div>
+
+    <div class="aa-section">
+      <div class="aa-section__label">Интервал строк</div>
+      <div class="aa-pills">
+        <button type="button" class="aa-pill ${lh <= 1.58 ? 'is-active' : ''}" data-aa-lh="1.5">Плотно</button>
+        <button type="button" class="aa-pill ${lh > 1.58 && lh < 1.88 ? 'is-active' : ''}" data-aa-lh="1.75">Обычно</button>
+        <button type="button" class="aa-pill ${lh >= 1.88 ? 'is-active' : ''}" data-aa-lh="2.0">Свободно</button>
+      </div>
+    </div>
+
+    <div class="aa-section">
+      <div class="aa-section__label">Режим чтения</div>
+      <div class="aa-pills">
+        <button type="button" class="aa-pill ${s.readingMode !== 'paginated' ? 'is-active' : ''}" data-aa-mode="scroll">Лента</button>
+        <button type="button" class="aa-pill ${s.readingMode === 'paginated' ? 'is-active' : ''}" data-aa-mode="paginated">Страницы</button>
+      </div>
+    </div>
+
+    <div class="aa-popover__footer">
+      <button type="button" class="btn btn--secondary btn--sm" id="btn-aa-all-settings">Все настройки →</button>
+    </div>
+  `;
+
+  pop.onclick = (e) => {
+    e.stopPropagation();
+
+    if (e.target.closest('#btn-aa-close')) {
+      closeAaPopover();
+      return;
+    }
+
+    if (e.target.closest('#btn-aa-all-settings')) {
+      closeAaPopover();
+      callbacks.onOpenSettings('appearance');
+      return;
+    }
+
+    const themeBtn = e.target.closest('[data-aa-theme]');
+    if (themeBtn) {
+      saveSettings({ theme: themeBtn.dataset.aaTheme });
+      renderAaPopoverContent(pop);
+      return;
+    }
+
+    const deltaBtn = e.target.closest('[data-aa-size-delta]');
+    if (deltaBtn) {
+      const cur = getSettings();
+      const next = Math.max(14, Math.min(28, Number(cur.fontSize || 19) + Number(deltaBtn.dataset.aaSizeDelta)));
+      saveSettings({ fontSize: next });
+      renderAaPopoverContent(pop);
+      return;
+    }
+
+    const fontBtn = e.target.closest('[data-aa-font]');
+    if (fontBtn) {
+      saveSettings({ fontFamily: fontBtn.dataset.aaFont });
+      renderAaPopoverContent(pop);
+      return;
+    }
+
+    const lhBtn = e.target.closest('[data-aa-lh]');
+    if (lhBtn) {
+      saveSettings({ lineHeight: Number(lhBtn.dataset.aaLh) });
+      renderAaPopoverContent(pop);
+      return;
+    }
+
+    const modeBtn = e.target.closest('[data-aa-mode]');
+    if (modeBtn) {
+      saveSettings({ readingMode: modeBtn.dataset.aaMode });
+      renderAaPopoverContent(pop);
+    }
+  };
+}
+
+/* =========================================================================
+ * Focus / Zen Mode & Fullscreen Mode
+ * ========================================================================= */
+
+function setFocusMode(enabled, { skipRecalc = false } = {}) {
+  focusMode = Boolean(enabled);
+  document.body.classList.toggle('is-focus', focusMode);
+
+  const revealBtn = document.getElementById('focus-reveal-btn');
+  const progressLine = document.getElementById('focus-progress-line');
+  if (revealBtn) revealBtn.hidden = !focusMode;
+  if (progressLine) progressLine.hidden = !focusMode;
+
+  document.getElementById('btn-reader-focus')?.classList.toggle('is-active', focusMode);
+
+  if (focusMode) {
+    closeAaPopover();
+  }
+
+  if (!skipRecalc && active && readingMode === 'paginated') {
+    window.requestAnimationFrame(() => recalculatePagination({ preserveRatio: true }));
+  }
+}
+
+function isFullscreenActive() {
+  return Boolean(
+    document.fullscreenElement ||
+    document.webkitFullscreenElement ||
+    document.documentElement.classList.contains('is-fullscreen')
+  );
+}
+
+function syncFullscreenButtonUI() {
+  const btn = document.getElementById('btn-reader-fullscreen');
+  if (!btn) return;
+  const fs = isFullscreenActive();
+  btn.classList.toggle('is-active', fs);
+  btn.title = fs ? 'Выйти из полного экрана (F)' : 'Полный экран (F)';
+  btn.innerHTML = iconFullscreen(fs);
+}
+
+async function toggleFullscreen() {
+  if (isFullscreenActive()) {
+    await exitFullscreenCleanly();
+  } else {
+    try {
+      const root = document.documentElement;
+      if (typeof root.requestFullscreen === 'function') {
+        await root.requestFullscreen();
+      } else if (typeof root.webkitRequestFullscreen === 'function') {
+        root.webkitRequestFullscreen();
+      } else {
+        root.classList.add('is-fullscreen');
+        document.body.classList.add('is-fullscreen');
+      }
+    } catch {
+      document.documentElement.classList.add('is-fullscreen');
+      document.body.classList.add('is-fullscreen');
+    }
+    syncFullscreenButtonUI();
+    if (readingMode === 'paginated') {
+      window.requestAnimationFrame(() => recalculatePagination({ preserveRatio: true }));
+    }
+  }
+}
+
+async function exitFullscreenCleanly() {
+  document.documentElement.classList.remove('is-fullscreen');
+  document.body.classList.remove('is-fullscreen');
+  try {
+    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+      await document.exitFullscreen();
+    } else if (document.webkitFullscreenElement && typeof document.webkitExitFullscreen === 'function') {
+      document.webkitExitFullscreen();
+    }
+  } catch {
+    // Ignore browser fullscreen restrictions
+  }
+  syncFullscreenButtonUI();
+}
+
+function handleFullscreenChange() {
+  if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+    document.documentElement.classList.remove('is-fullscreen');
+    document.body.classList.remove('is-fullscreen');
+  }
+  syncFullscreenButtonUI();
+  if (active && readingMode === 'paginated') {
+    window.requestAnimationFrame(() => recalculatePagination({ preserveRatio: true }));
+  }
 }
 
 /* =========================================================================
@@ -301,7 +594,6 @@ function renderCurrentChapter(options = {}) {
     pageIndex = options.targetPageIndex ?? 0;
     window.scrollTo({ top: 0, behavior: 'instant' });
 
-    // Wait a frame so viewport has layout width & height before computing columns
     window.requestAnimationFrame(() => {
       recalculatePagination({ targetPage: pageIndex, targetParagraphIndex: options.targetParagraphIndex });
     });
@@ -363,7 +655,6 @@ function renderCurrentChapter(options = {}) {
       }
     });
 
-    // Restore scroll position or jump to target paragraph
     window.requestAnimationFrame(() => {
       if (Number.isFinite(options.targetParagraphIndex)) {
         const targetEl = stage.querySelector(`[data-para-index="${options.targetParagraphIndex}"]`);
@@ -384,6 +675,16 @@ function renderCurrentChapter(options = {}) {
 
   updateBookmarkButtonUI();
   updateProgressUI();
+
+  // Silently prewarm rare words from this chapter for 0ms translation
+  if (chapter && Array.isArray(chapter.paragraphs)) {
+    const plainText = chapter.paragraphs.map((p) => p?.text || '').join('\n');
+    try {
+      prewarmChapterWords(plainText);
+    } catch {
+      // Non-fatal background prewarm
+    }
+  }
 }
 
 function buildChapterContentHTML(chapter, chIdx, totalChapters) {
@@ -483,7 +784,7 @@ function isWordSaved(token, savedSet) {
     const info = analyzeWordForm(clean);
     if (info?.lemma && savedSet.has(info.lemma)) return true;
   } catch {
-    // Fallback if morphology throws
+    // ignore
   }
   return false;
 }
@@ -510,9 +811,6 @@ function tokenizeParagraphToHTML(text, paraIndex, savedSet) {
   return out;
 }
 
-/**
- * Extract the exact full sentence containing `wordEl` from raw paragraph text.
- */
 function extractSentenceForWord(wordEl, rawParagraphText) {
   if (!rawParagraphText) return '';
 
@@ -520,7 +818,6 @@ function extractSentenceForWord(wordEl, rawParagraphText) {
   let charOffset = 0;
 
   if (paraEl) {
-    // Walk DOM inside paragraph up to wordEl to compute exact character offset
     const walker = document.createTreeWalker(paraEl, NodeFilter.SHOW_TEXT, null);
     let node;
     while ((node = walker.nextNode())) {
@@ -536,20 +833,14 @@ function extractSentenceForWord(wordEl, rawParagraphText) {
   const wordLen = (wordEl.dataset.word || wordEl.textContent || '').length;
   const safeOffset = Math.max(0, Math.min(charOffset, len));
 
-  // Scan backwards for sentence start
   let start = 0;
   for (let i = safeOffset - 1; i >= 0; i--) {
     const ch = rawParagraphText[i];
     if (ch === '.' || ch === '!' || ch === '?' || ch === '…') {
       const snippetBefore = rawParagraphText.slice(Math.max(0, i - 10), i + 1);
-      if (ch === '.' && ABBREV_RE.test(snippetBefore)) {
-        continue;
-      }
-      // Check followed by space or closing quote + space
+      if (ch === '.' && ABBREV_RE.test(snippetBefore)) continue;
       let nextPos = i + 1;
-      while (nextPos < len && /["'”’)\]]/.test(rawParagraphText[nextPos])) {
-        nextPos += 1;
-      }
+      while (nextPos < len && /["'”’)\]]/.test(rawParagraphText[nextPos])) nextPos += 1;
       if (nextPos < len && /\s/.test(rawParagraphText[nextPos])) {
         start = nextPos;
         while (start < len && /\s/.test(rawParagraphText[start])) start += 1;
@@ -558,22 +849,15 @@ function extractSentenceForWord(wordEl, rawParagraphText) {
     }
   }
 
-  // Scan forwards for sentence end
   let end = len;
   for (let i = safeOffset + wordLen; i < len; i++) {
     const ch = rawParagraphText[i];
     if (ch === '.' || ch === '!' || ch === '?' || ch === '…') {
       const snippetBefore = rawParagraphText.slice(Math.max(0, i - 10), i + 1);
-      if (ch === '.' && ABBREV_RE.test(snippetBefore)) {
-        continue;
-      }
+      if (ch === '.' && ABBREV_RE.test(snippetBefore)) continue;
       end = i + 1;
-      while (end < len && /["'”’)\]]/.test(rawParagraphText[end])) {
-        end += 1;
-      }
-      if (end >= len || /\s/.test(rawParagraphText[end])) {
-        break;
-      }
+      while (end < len && /["'”’)\]]/.test(rawParagraphText[end])) end += 1;
+      if (end >= len || /\s/.test(rawParagraphText[end])) break;
     }
   }
 
@@ -588,12 +872,11 @@ function extractSentenceForWord(wordEl, rawParagraphText) {
 }
 
 /* =========================================================================
- * Stage Interactions (Word Click, Paragraph Translation, Phrase Selection)
+ * Stage Interactions (3-Click Word Popover, Paragraph Translate, Phrase Bar)
  * ========================================================================= */
 
 function bindStageContentEvents(stage) {
   stage.onclick = async (e) => {
-    // 1. Paragraph translate toggle
     const trBtn = e.target.closest('[data-para-tr]');
     if (trBtn) {
       e.stopPropagation();
@@ -602,19 +885,15 @@ function bindStageContentEvents(stage) {
       return;
     }
 
-    // 2. Paragraph speak button
     const speakBtn = e.target.closest('[data-para-speak]');
     if (speakBtn) {
       e.stopPropagation();
       const pIdx = Number(speakBtn.dataset.paraSpeak);
       const para = getCurrentChapter()?.paragraphs?.[pIdx];
-      if (para?.text) {
-        speakSentence(para.text);
-      }
+      if (para?.text) speakSentence(para.text);
       return;
     }
 
-    // 3. Paragraph translation close button
     const closeTrBtn = e.target.closest('[data-para-tr-close]');
     if (closeTrBtn) {
       e.stopPropagation();
@@ -623,10 +902,8 @@ function bindStageContentEvents(stage) {
       return;
     }
 
-    // 4. Click on a single word token
     const wordEl = e.target.closest('.w');
     if (wordEl) {
-      // Ignore if user dragged a multi-word text selection
       const selText = window.getSelection()?.toString().trim() || '';
       if (selText.length > 0 && /\s/.test(selText)) {
         return;
@@ -634,6 +911,7 @@ function bindStageContentEvents(stage) {
 
       e.stopPropagation();
       hideSelectionBar();
+      closeAaPopover();
 
       const rawWord = wordEl.dataset.word || wordEl.textContent || '';
       const pIdx = Number(wordEl.dataset.p);
@@ -644,7 +922,6 @@ function bindStageContentEvents(stage) {
     }
   };
 
-  // Multi-word selection detection (idempotent across chapter switches)
   stage.onmouseup = () => {
     scheduleSelectionCheck();
   };
@@ -668,9 +945,7 @@ async function toggleParagraphTranslation(pIdx, btnEl) {
     existing.open = false;
     btnEl.classList.remove('is-active');
     if (slot) slot.innerHTML = '';
-    if (readingMode === 'paginated') {
-      recalculatePagination({ preserveRatio: true });
-    }
+    if (readingMode === 'paginated') recalculatePagination({ preserveRatio: true });
     return;
   }
 
@@ -678,9 +953,7 @@ async function toggleParagraphTranslation(pIdx, btnEl) {
     existing.open = true;
     btnEl.classList.add('is-active');
     if (slot) slot.innerHTML = renderParaTranslationHTML(existing.text, pIdx);
-    if (readingMode === 'paginated') {
-      recalculatePagination({ preserveRatio: true });
-    }
+    if (readingMode === 'paginated') recalculatePagination({ preserveRatio: true });
     return;
   }
 
@@ -705,9 +978,7 @@ async function toggleParagraphTranslation(pIdx, btnEl) {
     showToast('Не удалось перевести абзац', 'error');
   } finally {
     btnEl.classList.remove('is-loading');
-    if (readingMode === 'paginated') {
-      recalculatePagination({ preserveRatio: true });
-    }
+    if (readingMode === 'paginated') recalculatePagination({ preserveRatio: true });
   }
 }
 
@@ -722,9 +993,7 @@ function closeParagraphTranslation(pIdx) {
   const btn = document.querySelector(`[data-para-tr="${pIdx}"]`);
   btn?.classList.remove('is-active');
 
-  if (readingMode === 'paginated') {
-    recalculatePagination({ preserveRatio: true });
-  }
+  if (readingMode === 'paginated') recalculatePagination({ preserveRatio: true });
 }
 
 /* =========================================================================
@@ -739,9 +1008,7 @@ function scheduleSelectionCheck(delay = 40) {
 function checkTextSelection() {
   if (!active) return;
   const sel = window.getSelection();
-  if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-    return;
-  }
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
 
   const readerBody = document.getElementById('reader-body');
   if (!readerBody) return;
@@ -750,13 +1017,8 @@ function checkTextSelection() {
   const ancestor = range.commonAncestorContainer;
   const ancestorEl = ancestor.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor.parentElement;
 
-  if (!ancestorEl || !readerBody.contains(ancestorEl)) {
-    return;
-  }
-  // Do not trigger inside Russian paragraph translations
-  if (ancestorEl.closest('.para-translation')) {
-    return;
-  }
+  if (!ancestorEl || !readerBody.contains(ancestorEl)) return;
+  if (ancestorEl.closest('.para-translation')) return;
 
   const text = sel.toString().replace(/\s+/g, ' ').trim();
   const words = text.match(/[A-Za-zÀ-ÖØ-öø-ÿ]+/g) || [];
@@ -766,9 +1028,7 @@ function checkTextSelection() {
   }
 
   const rect = range.getBoundingClientRect();
-  if (!rect || (rect.width === 0 && rect.height === 0)) {
-    return;
-  }
+  if (!rect || (rect.width === 0 && rect.height === 0)) return;
 
   closeWordPopover();
   showSelectionBar(text, rect);
@@ -874,15 +1134,16 @@ function showSelectionBar(text, anchorRect) {
 function positionSelectionBar(bar, anchorRect) {
   const margin = 12;
   const gap = 10;
+  const dockH = focusMode ? 0 : (window.innerWidth <= 640 ? 58 : 62);
   const vw = window.innerWidth;
-  const vh = window.innerHeight;
+  const vh = window.innerHeight - dockH;
   const barRect = bar.getBoundingClientRect();
 
   let left = anchorRect.left + anchorRect.width / 2 - barRect.width / 2;
   left = Math.max(margin, Math.min(left, vw - barRect.width - margin));
 
   let top = anchorRect.top - barRect.height - gap;
-  if (top < 64) {
+  if (top < margin) {
     top = anchorRect.bottom + gap;
   }
   top = Math.max(margin, Math.min(top, vh - barRect.height - margin));
@@ -957,7 +1218,6 @@ function recalculatePagination(options = {}) {
   body.style.setProperty('--page-gap', `${gap}px`);
   viewport.scrollLeft = 0;
 
-  // Measure total multi-column width cleanly
   const prevTransition = body.style.transition;
   body.style.transition = 'none';
   body.style.transform = 'translateX(0px)';
@@ -966,7 +1226,6 @@ function recalculatePagination(options = {}) {
   let computedPages = 1;
   if (scrollW > viewportWidth + 4) {
     computedPages = Math.max(1, Math.round((scrollW + gap) / stride));
-    // Ensure last page actually contains content
     while (computedPages > 1 && (computedPages - 1) * stride >= scrollW - 4) {
       computedPages -= 1;
     }
@@ -990,7 +1249,6 @@ function recalculatePagination(options = {}) {
   pageIndex = Math.max(0, Math.min(pageIndex, totalPages - 1));
   body.style.transform = `translateX(${-pageIndex * stride}px)`;
 
-  // Force reflow before restoring smooth page transition
   void body.offsetHeight;
   body.style.transition = prevTransition || '';
 
@@ -1192,7 +1450,7 @@ function renderBookmarkListHTML(bookmarks) {
     return `
       <div class="empty-state" style="padding: 36px 16px;">
         <h3 class="empty-state__title" style="font-size: 16px;">Закладок пока нет</h3>
-        <p class="empty-state__text" style="font-size: 13px;">Нажмите на значок закладки в верхней панели, чтобы отметить текущее место.</p>
+        <p class="empty-state__text" style="font-size: 13px;">Нажмите на значок закладки в нижней панели, чтобы отметить текущее место.</p>
       </div>
     `;
   }
@@ -1242,7 +1500,7 @@ function findVisibleParagraphIndex() {
     return 0;
   }
 
-  const threshold = 130;
+  const threshold = 64;
   for (const el of wraps) {
     const rect = el.getBoundingClientRect();
     if (rect.bottom >= threshold) {
@@ -1339,12 +1597,24 @@ function computeOverallPercent() {
   return Math.max(0, Math.min(100, Math.round((readWords / totalBookWords) * 100)));
 }
 
+function formatProgressPillText(percent) {
+  const meta = chapterWordOffsets[chapterIndex];
+  if (!meta) return `${percent}%`;
+  const frac = getCurrentChapterFraction();
+  const remWords = Math.max(0, Math.round(meta.words * (1 - frac)));
+  if (remWords < 25) return `${percent}%`;
+  const mins = Math.max(1, Math.ceil(remWords / 200));
+  return `${percent}% · ~${mins} мин`;
+}
+
 function updateProgressUI() {
   const percent = computeOverallPercent();
   const fill = document.getElementById('reader-progress-fill');
   if (fill) fill.style.width = `${percent}%`;
+  const focusFill = document.querySelector('#focus-progress-line .focus-progress-line__fill');
+  if (focusFill) focusFill.style.width = `${percent}%`;
   const pill = document.getElementById('reader-percent-pill');
-  if (pill) pill.textContent = `${percent}%`;
+  if (pill) pill.textContent = formatProgressPillText(percent);
 }
 
 function scheduleProgressSave() {
@@ -1370,7 +1640,7 @@ function saveProgressNow() {
 }
 
 /* =========================================================================
- * Global Listeners (Settings Sync, Vocab Sync, Scroll, Keyboard, Click-Away)
+ * Global Listeners
  * ========================================================================= */
 
 function handleWindowScroll() {
@@ -1386,7 +1656,6 @@ function handleSettingsChanged(e) {
   const shell = document.getElementById('reader-shell');
   shell?.classList.toggle('reader-show-saved', Boolean(settings.highlightSavedWords));
 
-  // Update auto-speak toolbar button
   const speakBtn = document.getElementById('btn-reader-autospeak');
   if (speakBtn) {
     speakBtn.classList.toggle('is-muted', !settings.autoSpeak);
@@ -1396,7 +1665,6 @@ function handleSettingsChanged(e) {
     speakBtn.innerHTML = settings.autoSpeak ? iconSpeakerOn() : iconSpeakerOff();
   }
 
-  // Handle scroll <-> paginated mode switch
   const desiredMode = settings.readingMode === 'paginated' ? 'paginated' : 'scroll';
   if (desiredMode !== readingMode) {
     const pIdx = findVisibleParagraphIndex();
@@ -1437,20 +1705,41 @@ function handleKeyDown(e) {
   if (!active) return;
 
   if (e.key === 'Escape') {
+    if (aaPopoverOpen) {
+      closeAaPopover();
+      return;
+    }
     if (tocOpen) {
       closeTocDrawer();
       return;
     }
     hideSelectionBar();
+    const wordPop = document.getElementById('word-popover');
+    if (focusMode && (!wordPop || wordPop.hidden) && document.getElementById('settings-modal')?.hidden) {
+      setFocusMode(false);
+    }
     return;
   }
 
-  // Don't hijack arrows when overlays or inputs are active
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (tocOpen) return;
   if (!document.getElementById('settings-modal')?.hidden) return;
-  if (!document.getElementById('word-drawer')?.hidden) return;
+  const wordPop = document.getElementById('word-popover');
+  if (wordPop && !wordPop.hidden && wordPop.classList.contains('word-popover--expanded')) return;
+
+  if (e.key === 'z' || e.key === 'Z' || e.key === 'я' || e.key === 'Я') {
+    e.preventDefault();
+    setFocusMode(!focusMode);
+    return;
+  }
+
+  if (e.key === 'f' || e.key === 'F' || e.key === 'а' || e.key === 'А') {
+    e.preventDefault();
+    toggleFullscreen();
+    return;
+  }
 
   if (readingMode === 'paginated') {
     if (e.key === 'ArrowRight' || e.key === 'PageDown') {
@@ -1465,9 +1754,18 @@ function handleKeyDown(e) {
 
 function handleDocumentMouseDown(e) {
   if (!active) return;
+
   const bar = document.getElementById('selection-bar');
   if (bar && !bar.hidden && !bar.contains(e.target)) {
     hideSelectionBar();
+  }
+
+  if (aaPopoverOpen) {
+    const pop = document.getElementById('reader-aa-popover');
+    const aaBtn = document.getElementById('btn-reader-aa');
+    if (pop && !pop.contains(e.target) && (!aaBtn || !aaBtn.contains(e.target))) {
+      closeAaPopover();
+    }
   }
 }
 
@@ -1493,6 +1791,8 @@ function attachGlobalListeners() {
   document.addEventListener('keydown', handleKeyDown);
   document.addEventListener('mousedown', handleDocumentMouseDown);
   document.addEventListener('selectionchange', handleSelectionChange);
+  document.addEventListener('fullscreenchange', handleFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
 }
 
 function detachGlobalListeners() {
@@ -1503,6 +1803,8 @@ function detachGlobalListeners() {
   document.removeEventListener('keydown', handleKeyDown);
   document.removeEventListener('mousedown', handleDocumentMouseDown);
   document.removeEventListener('selectionchange', handleSelectionChange);
+  document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
 }
 
 /* =========================================================================
@@ -1529,6 +1831,27 @@ function iconSpeakerOff(size = 17) {
       <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
       <line x1="23" y1="9" x2="17" y2="15"/>
       <line x1="17" y1="9" x2="23" y2="15"/>
+    </svg>
+  `;
+}
+
+function iconFullscreen(isActive) {
+  if (isActive) {
+    return `
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polyline points="4 14 10 14 10 20"/>
+        <polyline points="20 10 14 10 14 4"/>
+        <line x1="14" y1="10" x2="21" y2="3"/>
+        <line x1="3" y1="21" x2="10" y2="14"/>
+      </svg>
+    `;
+  }
+  return `
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polyline points="15 3 21 3 21 9"/>
+      <polyline points="9 21 3 21 3 15"/>
+      <line x1="21" y1="3" x2="14" y2="10"/>
+      <line x1="3" y1="21" x2="10" y2="14"/>
     </svg>
   `;
 }

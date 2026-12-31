@@ -38,8 +38,11 @@
         <button class="nav-tab is-active" type="button" data-nav="library">
           <span class="nav-tab__label">Библиотека</span>
         </button>
+        <button class="nav-tab" type="button" data-nav="upload">
+          <span class="nav-tab__label">Загрузить</span>
+        </button>
         <button class="nav-tab" type="button" data-nav="vocab">
-          <span class="nav-tab__label">Мой словарь</span>
+          <span class="nav-tab__label">Словарь</span>
           <span id="nav-vocab-count" class="nav-badge" hidden>0</span>
         </button>
         <button class="nav-tab" type="button" data-nav="flashcards">
@@ -72,13 +75,26 @@
 
   <main id="app-main" class="app-main">
     <section id="view-library" class="app-view"></section>
+    <section id="view-upload" class="app-view" hidden></section>
     <section id="view-reader" class="app-view" hidden></section>
     <section id="view-vocab" class="app-view" hidden></section>
     <section id="view-flashcards" class="app-view" hidden></section>
   </main>
 
+  <div id="word-popover-backdrop" class="drawer-backdrop" hidden></div>
   <div id="word-popover" class="word-popover" hidden role="dialog" aria-label="Перевод слова"></div>
   <div id="selection-bar" class="selection-bar" hidden></div>
+  <div id="reader-aa-popover" class="reader-aa-popover" hidden role="dialog" aria-label="Оформление чтения"></div>
+
+  <div id="focus-progress-line" class="focus-progress-line" hidden>
+    <div class="focus-progress-line__fill"></div>
+  </div>
+  <button id="focus-reveal-btn" class="focus-reveal-btn" type="button" hidden aria-label="Показать панель чтения" title="Показать панель (Z)">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polyline points="18 15 12 9 6 15"/>
+    </svg>
+    <span>Панель</span>
+  </button>
 
   <div id="word-drawer-backdrop" class="drawer-backdrop" hidden></div>
   <aside id="word-drawer" class="word-drawer" hidden role="dialog" aria-label="Подробная карточка слова"></aside>

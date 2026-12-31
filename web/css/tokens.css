@@ -24,6 +24,7 @@
   --bg-subtle: #F3EDE0;
   --bg-header: rgba(250, 247, 240, 0.88);
   --surface: #FFFDF8;
+  --surface-glass: rgba(255, 253, 248, 0.90);
   --surface-hover: #F7F1E5;
   --surface-tinted: #F5EEE0;
   --surface-elevated: #FFFDF9;
@@ -84,6 +85,7 @@
 
   /* Layout metrics */
   --header-h: 60px;
+  --reader-dock-h: 62px;
   --container-max: 1120px;
 
   /* Z-index scale */
@@ -116,6 +118,7 @@
   --bg-subtle: #EAE0CA;
   --bg-header: rgba(243, 234, 216, 0.90);
   --surface: #FAF3E3;
+  --surface-glass: rgba(250, 243, 227, 0.92);
   --surface-hover: #EFE4CE;
   --surface-tinted: #ECE1CA;
   --surface-elevated: #FBF5E8;
@@ -166,6 +169,7 @@
   --bg-subtle: #111419;
   --bg-header: rgba(22, 25, 31, 0.88);
   --surface: #1E222B;
+  --surface-glass: rgba(26, 30, 38, 0.90);
   --surface-hover: #262B36;
   --surface-tinted: #232833;
   --surface-elevated: #242934;
@@ -563,6 +567,8 @@ img, svg {
   position: relative;
   display: flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .search-field__icon {
@@ -570,17 +576,20 @@ img, svg {
   left: 12px;
   color: var(--ink-faint);
   pointer-events: none;
+  flex-shrink: 0;
 }
 
 .search-field__input {
   width: 100%;
+  min-width: 0;
   height: 38px;
-  padding: 0 14px 0 36px;
+  padding: 0 12px 0 36px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-size: 14px;
   color: var(--ink);
+  text-overflow: ellipsis;
   transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
@@ -592,4 +601,22 @@ img, svg {
   outline: none;
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
+}
+
+/* Inline Mini Spinner (fast word translation fallback) */
+.inline-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: folio-spin 650ms linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes folio-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }

@@ -1,11 +1,13 @@
 /**
  * Folio — Main Application Controller
- * Bootstraps storage, backend auto-detection, PWA auto-update SW, theme/typography,
- * top-level navigation, badges, Settings modal, and shared toast notifications.
+ * Bootstraps storage, instant quick-dict & voice preloading, backend auto-detection,
+ * PWA auto-update SW, theme/typography, 4-tab navigation, badges,
+ * categorized 4-tab Settings modal, LexiLab sync UI, and shared toasts.
  */
 
 import {
   APP_VERSION,
+  BUILD_NUMBER,
   DEFAULT_SETTINGS,
   getSettings,
   saveSettings,
@@ -28,7 +30,9 @@ import {
   disconnectLexiLab,
   syncAllToLexiLab,
 } from './lexilab-sync.js';
-import { renderLibraryView } from './library-view.js';
+import { preloadQuickDict } from './translate-api.js';
+import { preloadVoices, speakWord } from './tts.js';
+import { renderLibraryView, renderUploadView } from './library-view.js';
 import { openBookInReader, closeReaderView } from './reader-view.js';
 import { initWordUI, closeAllWordOverlays } from './word-ui.js';
 import {
@@ -53,6 +57,7 @@ const FONT_STACK_MAP = {
 
 let currentView = 'library';
 let settingsModalOpen = false;
+let activeSettingsTab = 'appearance';
 let initialized = false;
 
 /* =========================================================================
@@ -68,7 +73,6 @@ export function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
   if (!container || !message) return;
 
-  // Keep at most 3 concurrent toasts
   while (container.children.length >= 3) {
     container.firstElementChild?.remove();
   }
@@ -128,7 +132,7 @@ function clampNumber(val, min, max, fallback) {
  * ========================================================================= */
 
 export async function navigateTo(view, options = {}) {
-  const target = ['library', 'reader', 'vocab', 'flashcards'].includes(view)
+  const target = ['library', 'upload', 'reader', 'vocab', 'flashcards'].includes(view)
     ? view
     : 'library';
 
@@ -144,6 +148,7 @@ export async function navigateTo(view, options = {}) {
 
   const viewMap = {
     library: document.getElementById('view-library'),
+    upload: document.getElementById('view-upload'),
     reader: document.getElementById('view-reader'),
     vocab: document.getElementById('view-vocab'),
     flashcards: document.getElementById('view-flashcards'),
@@ -163,13 +168,20 @@ export async function navigateTo(view, options = {}) {
   if (target === 'library') {
     await renderLibraryView({
       onOpenBook: (bookId) => openBookById(bookId),
+      onGoToUpload: () => navigateTo('upload'),
+    });
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  } else if (target === 'upload') {
+    renderUploadView({
+      onOpenBook: (bookId) => openBookById(bookId),
+      onBackToLibrary: () => navigateTo('library'),
     });
     window.scrollTo({ top: 0, behavior: 'instant' });
   } else if (target === 'reader') {
     if (options.bookId) {
       await openBookInReader(options.bookId, {
         onBackToLibrary: () => navigateTo('library'),
-        onOpenSettings: () => openSettingsModal(),
+        onOpenSettings: (tab) => openSettingsModal(tab),
       });
     }
   } else if (target === 'vocab') {
@@ -294,15 +306,19 @@ function showPwaUpdateToast(detail = {}) {
 }
 
 /* =========================================================================
- * Settings Modal
+ * Categorized 4-Tab Settings Modal
  * ========================================================================= */
 
-export function openSettingsModal() {
+export function openSettingsModal(initialTab = null) {
   const modal = document.getElementById('settings-modal');
   const backdrop = document.getElementById('settings-modal-backdrop');
   if (!modal || !backdrop) return;
 
-  renderSettingsModalContent(modal);
+  if (initialTab && ['appearance', 'reading', 'lexilab', 'advanced'].includes(initialTab)) {
+    activeSettingsTab = initialTab;
+  }
+
+  renderSettingsModalShell(modal);
   backdrop.hidden = false;
   modal.hidden = false;
   settingsModalOpen = true;
@@ -316,13 +332,8 @@ export function closeSettingsModal() {
   settingsModalOpen = false;
 }
 
-function renderSettingsModalContent(modal) {
-  const s = getSettings();
-  const online = isBackendOnline();
-  const features = getBackendFeatures();
-  const showAiFields = s.aiProvider && s.aiProvider !== 'none';
-  const lexilabStatus = getLexiLabSyncStatus();
-  const hasSavedFolioToken = Boolean(String(s.lexilabToken || '').trim());
+function renderSettingsModalShell(modal) {
+  const versionLabel = `Folio v${APP_VERSION}${BUILD_NUMBER > 0 ? ` · #${BUILD_NUMBER}` : ''}`;
 
   modal.innerHTML = `
     <div class="settings-modal__header">
@@ -335,11 +346,110 @@ function renderSettingsModalContent(modal) {
       </button>
     </div>
 
-    <div class="settings-modal__body">
-      <!-- Theme & Reading -->
-      <section class="settings-group">
-        <h3 class="settings-group__title">Оформление и текст</h3>
+    <div class="settings-layout">
+      <nav class="settings-nav" role="tablist" aria-label="Разделы настроек">
+        <button type="button" class="settings-nav__item ${activeSettingsTab === 'appearance' ? 'is-active' : ''}" data-settings-tab="appearance" role="tab">
+          <span class="settings-nav__icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="5"/>
+              <line x1="12" y1="1" x2="12" y2="3"/>
+              <line x1="12" y1="21" x2="12" y2="23"/>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/>
+              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+              <line x1="1" y1="12" x2="3" y2="12"/>
+              <line x1="21" y1="12" x2="23" y2="12"/>
+            </svg>
+          </span>
+          <span>Внешний вид</span>
+        </button>
 
+        <button type="button" class="settings-nav__item ${activeSettingsTab === 'reading' ? 'is-active' : ''}" data-settings-tab="reading" role="tab">
+          <span class="settings-nav__icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+            </svg>
+          </span>
+          <span>Чтение и звук</span>
+        </button>
+
+        <button type="button" class="settings-nav__item ${activeSettingsTab === 'lexilab' ? 'is-active' : ''}" data-settings-tab="lexilab" role="tab">
+          <span class="settings-nav__icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"/>
+              <polyline points="1 20 1 14 7 14"/>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+            </svg>
+          </span>
+          <span>LexiLab</span>
+        </button>
+
+        <button type="button" class="settings-nav__item ${activeSettingsTab === 'advanced' ? 'is-active' : ''}" data-settings-tab="advanced" role="tab">
+          <span class="settings-nav__icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="7" rx="2"/>
+              <rect x="2" y="14" width="20" height="7" rx="2"/>
+              <line x1="6" y1="6.5" x2="6.01" y2="6.5"/>
+              <line x1="6" y1="17.5" x2="6.01" y2="17.5"/>
+            </svg>
+          </span>
+          <span>AI и сервер</span>
+        </button>
+
+        <div class="settings-nav__version">${escapeHtml(versionLabel)}</div>
+      </nav>
+
+      <div class="settings-pane" id="settings-pane">
+        ${renderSettingsPaneHTML(activeSettingsTab)}
+      </div>
+    </div>
+  `;
+
+  modal.querySelector('#btn-close-settings')?.addEventListener('click', closeSettingsModal);
+
+  modal.querySelectorAll('[data-settings-tab]').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', () => {
+      const nextTab = tabBtn.dataset.settingsTab;
+      if (!nextTab || nextTab === activeSettingsTab) return;
+      activeSettingsTab = nextTab;
+      modal.querySelectorAll('[data-settings-tab]').forEach((b) =>
+        b.classList.toggle('is-active', b.dataset.settingsTab === activeSettingsTab)
+      );
+      const pane = modal.querySelector('#settings-pane');
+      if (pane) {
+        pane.innerHTML = renderSettingsPaneHTML(activeSettingsTab);
+        pane.scrollTop = 0;
+        bindSettingsPaneEvents(pane, modal);
+      }
+    });
+  });
+
+  const pane = modal.querySelector('#settings-pane');
+  if (pane) {
+    bindSettingsPaneEvents(pane, modal);
+  }
+}
+
+function renderSettingsPaneHTML(tab) {
+  const s = getSettings();
+
+  if (tab === 'appearance') {
+    return `
+      <div class="settings-pane__header">
+        <h3 class="settings-pane__title">Внешний вид</h3>
+        <p class="settings-pane__desc">Настройте бумагу, типографику и комфортную ширину страницы</p>
+      </div>
+
+      <div class="settings-live-preview settings-live-preview--${escapeAttr(s.theme)}" id="settings-live-preview">
+        <div class="settings-live-preview__label">Предпросмотр книги</div>
+        <p class="settings-live-preview__text">
+          “She <span class="settings-live-preview__word">stood</span> by the window and looked out dully at a gray cat walking a gray fence in a gray backyard.”
+        </p>
+      </div>
+
+      <div class="settings-card">
+        <div class="settings-card__title">Тема страницы</div>
         <div class="theme-swatches" role="radiogroup" aria-label="Тема оформления">
           <button type="button" class="theme-swatch theme-swatch--paper ${s.theme === 'paper' ? 'is-active' : ''}" data-set-theme="paper">
             <span class="theme-swatch__preview">Aa</span>
@@ -354,6 +464,10 @@ function renderSettingsModalContent(modal) {
             <span class="theme-swatch__name">Ночь</span>
           </button>
         </div>
+      </div>
+
+      <div class="settings-card">
+        <div class="settings-card__title">Типографика</div>
 
         <div class="setting-row setting-row--stack">
           <span class="setting-label">Шрифт книги</span>
@@ -388,9 +502,22 @@ function renderSettingsModalContent(modal) {
           </div>
           <input id="set-content-width" class="setting-slider" type="range" min="540" max="920" step="20" value="${s.contentWidth}">
         </div>
+      </div>
+    `;
+  }
+
+  if (tab === 'reading') {
+    return `
+      <div class="settings-pane__header">
+        <h3 class="settings-pane__title">Чтение и звук</h3>
+        <p class="settings-pane__desc">Поведение страниц, подсветка слов и мгновенное произношение</p>
+      </div>
+
+      <div class="settings-card">
+        <div class="settings-card__title">Режим чтения</div>
 
         <div class="setting-row setting-row--stack">
-          <span class="setting-label">Режим чтения</span>
+          <span class="setting-label">Способ перелистывания</span>
           <div class="segmented-control">
             <button type="button" class="segment-btn ${s.readingMode !== 'paginated' ? 'is-active' : ''}" data-set-mode="scroll">Лента (Скролл)</button>
             <button type="button" class="segment-btn ${s.readingMode === 'paginated' ? 'is-active' : ''}" data-set-mode="paginated">Страницы (Книга)</button>
@@ -400,23 +527,22 @@ function renderSettingsModalContent(modal) {
         <div class="setting-row">
           <div>
             <div class="setting-label">Подсвечивать сохранённые слова</div>
-            <div class="setting-hint">Тонкое подчёркивание слов из вашего словаря прямо в тексте</div>
+            <div class="setting-hint">Тонкое подчёркивание слов из словаря прямо в книге</div>
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="set-highlight-saved" ${s.highlightSavedWords ? 'checked' : ''}>
             <span class="toggle-switch__track"></span>
           </label>
         </div>
-      </section>
+      </div>
 
-      <!-- Audio & TTS -->
-      <section class="settings-group">
-        <h3 class="settings-group__title">Озвучка и произношение</h3>
+      <div class="settings-card">
+        <div class="settings-card__title">Озвучка и произношение</div>
 
         <div class="setting-row">
           <div>
             <div class="setting-label">Авто-озвучка при клике на слово</div>
-            <div class="setting-hint">Сразу произносить английское слово при открытии перевода</div>
+            <div class="setting-hint">Мгновенно произносить слово при первом нажатии</div>
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="set-auto-speak" ${s.autoSpeak ? 'checked' : ''}>
@@ -439,24 +565,46 @@ function renderSettingsModalContent(modal) {
           </div>
           <input id="set-speech-rate" class="setting-slider" type="range" min="0.6" max="1.4" step="0.05" value="${s.speechRate}">
         </div>
-      </section>
 
-      <!-- LexiLab Sync -->
-      <section class="settings-group">
-        <h3 class="settings-group__title">Синхронизация с LexiLab</h3>
-
-        <div class="setting-hint" style="margin-top: -4px;">
-          На домене <strong>opossym0078.github.io</strong> слова попадают в колоду <strong>«Книги (Folio)»</strong> в LexiLab мгновенно. Для Android APK и других устройств вставьте код подключения <code>LL1:...</code> из настроек LexiLab (или GitHub-токен с правом <code>gist</code>).
+        <div>
+          <button type="button" class="btn btn--soft btn--sm" id="btn-test-voice">
+            Проверить голос
+          </button>
         </div>
+      </div>
+    `;
+  }
 
-        <div class="setting-hint" id="settings-lexilab-status" style="color: var(--ink-secondary); font-weight: 500;">
-          ${escapeHtml(formatLexiLabStatusText(lexilabStatus))}
+  if (tab === 'lexilab') {
+    const lexilabStatus = getLexiLabSyncStatus();
+    const isConnected = lexilabStatus.hasGistToken || lexilabStatus.hasLocalOriginLexiLab;
+    const hasSavedFolioToken = Boolean(String(s.lexilabToken || '').trim());
+
+    return `
+      <div class="settings-pane__header">
+        <h3 class="settings-pane__title">Синхронизация с LexiLab</h3>
+        <p class="settings-pane__desc">Добавляйте слова из книг прямо в тренажёр LexiLab («Книги (Folio)»)</p>
+      </div>
+
+      <div class="lexilab-status-banner ${isConnected ? 'is-connected' : ''}" id="settings-lexilab-banner">
+        <div class="lexilab-status-banner__info">
+          <span class="lexilab-status-banner__dot" aria-hidden="true"></span>
+          <div>
+            <div class="lexilab-status-banner__title" id="settings-lexilab-status-title">
+              ${escapeHtml(formatLexiLabStatusTitle(lexilabStatus))}
+            </div>
+            <div class="lexilab-status-banner__sub" id="settings-lexilab-status">
+              ${escapeHtml(formatLexiLabStatusText(lexilabStatus))}
+            </div>
+          </div>
         </div>
+      </div>
 
+      <div class="settings-card">
         <div class="setting-row">
           <div>
             <div class="setting-label">Автоматически добавлять слова в LexiLab</div>
-            <div class="setting-hint">Сохранение и удаление слов в словаре Folio сразу отражается в LexiLab</div>
+            <div class="setting-hint">Сохранение и удаление слов в Folio сразу синхронизируется</div>
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="set-lexilab-autosync" ${s.lexilabAutoSync !== false ? 'checked' : ''}>
@@ -466,174 +614,189 @@ function renderSettingsModalContent(modal) {
 
         <div class="setting-row setting-row--stack">
           <label class="setting-label" for="set-lexilab-code">Код подключения или GitHub-токен</label>
+          <div class="setting-hint" style="margin-top: 0;">
+            На <strong>opossym0078.github.io</strong> слова синхронизируются автоматически. Для Android APK и других устройств вставьте код <code>LL1:...</code> из LexiLab (или токен с правом <code>gist</code>).
+          </div>
           <div class="setting-inline-row">
             <input id="set-lexilab-code" class="setting-input" type="password" autocomplete="off"
-              placeholder="Код LL1:... из LexiLab или токен ghp_...">
+              placeholder="Код LL1:... или токен ghp_...">
             <button type="button" id="btn-lexilab-connect" class="btn btn--secondary btn--sm">Подключить</button>
             ${hasSavedFolioToken ? `<button type="button" id="btn-lexilab-disconnect" class="btn btn--danger btn--sm">Отключить</button>` : ''}
           </div>
         </div>
 
-        <div class="setting-inline-row" style="flex-wrap: wrap;">
+        <div class="lexilab-actions-row">
           <button type="button" id="btn-lexilab-sync-now" class="btn btn--soft btn--sm">Отправить все слова сейчас</button>
           <a href="${escapeAttr(LEXILAB_URL)}" target="_blank" rel="noopener" class="btn btn--ghost btn--sm">Открыть LexiLab ↗</a>
         </div>
-      </section>
+      </div>
+    `;
+  }
 
-      <!-- AI Context (Optional) -->
-      <section class="settings-group">
-        <h3 class="settings-group__title">AI-разбор в контексте (опционально)</h3>
+  // Tab 4: 'advanced' (AI & Server)
+  const online = isBackendOnline();
+  const features = getBackendFeatures();
+  const showAiFields = s.aiProvider && s.aiProvider !== 'none';
+  const buildInfo = `Folio v${APP_VERSION}${BUILD_NUMBER > 0 ? ` (сборка #${BUILD_NUMBER})` : ''}`;
+
+  return `
+    <div class="settings-pane__header">
+      <h3 class="settings-pane__title">AI и сервер</h3>
+      <p class="settings-pane__desc">Опциональный AI-разбор предложений и локальный Python-сервер</p>
+    </div>
+
+    <div class="settings-card">
+      <div class="settings-card__title">AI-разбор в контексте (опционально)</div>
+
+      <div class="setting-row setting-row--stack">
+        <label class="setting-label" for="set-ai-provider">AI-провайдер</label>
+        <select id="set-ai-provider" class="setting-select">
+          <option value="none" ${s.aiProvider === 'none' ? 'selected' : ''}>Отключён</option>
+          <option value="gemini" ${s.aiProvider === 'gemini' ? 'selected' : ''}>Google Gemini</option>
+          <option value="openai" ${s.aiProvider === 'openai' ? 'selected' : ''}>OpenAI (ChatGPT)</option>
+        </select>
+      </div>
+
+      <div id="settings-ai-fields" ${showAiFields ? '' : 'hidden'}>
+        <div class="setting-row setting-row--stack" style="margin-bottom: 10px;">
+          <label class="setting-label" for="set-ai-key">API-ключ</label>
+          <input id="set-ai-key" class="setting-input" type="password" autocomplete="off"
+            placeholder="Вставьте API-ключ (хранится локально)"
+            value="${escapeAttr(s.aiApiKey || '')}">
+        </div>
 
         <div class="setting-row setting-row--stack">
-          <label class="setting-label" for="set-ai-provider">AI-провайдер</label>
-          <select id="set-ai-provider" class="setting-select">
-            <option value="none" ${s.aiProvider === 'none' ? 'selected' : ''}>Отключён</option>
-            <option value="gemini" ${s.aiProvider === 'gemini' ? 'selected' : ''}>Google Gemini</option>
-            <option value="openai" ${s.aiProvider === 'openai' ? 'selected' : ''}>OpenAI (ChatGPT)</option>
-          </select>
+          <label class="setting-label" for="set-ai-model">Модель (необязательно)</label>
+          <input id="set-ai-model" class="setting-input" type="text"
+            placeholder="${s.aiProvider === 'openai' ? 'gpt-4o-mini' : 'gemini-2.0-flash'}"
+            value="${escapeAttr(s.aiModel || '')}">
         </div>
+      </div>
+    </div>
 
-        <div id="settings-ai-fields" ${showAiFields ? '' : 'hidden'}>
-          <div class="setting-row setting-row--stack" style="margin-bottom: 10px;">
-            <label class="setting-label" for="set-ai-key">API-ключ</label>
-            <input id="set-ai-key" class="setting-input" type="password" autocomplete="off"
-              placeholder="Вставьте ваш API-ключ (хранится только локально)"
-              value="${escapeAttr(s.aiApiKey || '')}">
-          </div>
+    <div class="settings-card">
+      <div class="settings-card__title">Локальный сервер Folio (опционально)</div>
 
-          <div class="setting-row setting-row--stack">
-            <label class="setting-label" for="set-ai-model">Модель (необязательно)</label>
-            <input id="set-ai-model" class="setting-input" type="text"
-              placeholder="${s.aiProvider === 'openai' ? 'gpt-4o-mini' : 'gemini-2.0-flash'}"
-              value="${escapeAttr(s.aiModel || '')}">
-          </div>
+      <div class="setting-row setting-row--stack">
+        <label class="setting-label" for="set-server-url">Адрес сервера</label>
+        <div class="setting-inline-row">
+          <input id="set-server-url" class="setting-input" type="url"
+            placeholder="http://127.0.0.1:8765"
+            value="${escapeAttr(s.serverUrl || '')}">
+          <button type="button" id="btn-test-server" class="btn btn--secondary btn--sm">Проверить соединение</button>
         </div>
-      </section>
-
-      <!-- Optional Local Python Server -->
-      <section class="settings-group">
-        <h3 class="settings-group__title">Локальный сервер Folio (опционально)</h3>
-
-        <div class="setting-row setting-row--stack">
-          <label class="setting-label" for="set-server-url">Адрес сервера</label>
-          <div class="setting-inline-row">
-            <input id="set-server-url" class="setting-input" type="url"
-              placeholder="http://127.0.0.1:8765"
-              value="${escapeAttr(s.serverUrl || '')}">
-            <button type="button" id="btn-test-server" class="btn btn--secondary btn--sm">Проверить соединение</button>
-          </div>
-          <div class="setting-hint" id="settings-server-hint">
-            ${online
-              ? `Подключён${features.tts ? ' · Edge TTS активен' : ''} · Folio v${APP_VERSION}`
-              : `Автономный режим PWA (сервер не требуется) · Folio v${APP_VERSION}`}
-          </div>
+        <div class="setting-hint" id="settings-server-hint">
+          ${online
+            ? `Подключён${features.tts ? ' · Edge TTS активен' : ''} · ${escapeHtml(buildInfo)}`
+            : `Автономный режим PWA (сервер не требуется) · ${escapeHtml(buildInfo)}`}
         </div>
-      </section>
+      </div>
     </div>
   `;
-
-  bindSettingsModalEvents(modal);
 }
 
-function bindSettingsModalEvents(modal) {
-  modal.querySelector('#btn-close-settings')?.addEventListener('click', closeSettingsModal);
-
-  // Theme swatches
-  modal.querySelectorAll('[data-set-theme]').forEach((btn) => {
+function bindSettingsPaneEvents(pane, modal) {
+  // Appearance tab
+  pane.querySelectorAll('[data-set-theme]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const theme = btn.dataset.setTheme;
       saveSettings({ theme });
-      modal.querySelectorAll('[data-set-theme]').forEach((b) =>
+      pane.querySelectorAll('[data-set-theme]').forEach((b) =>
         b.classList.toggle('is-active', b === btn)
       );
+      const preview = pane.querySelector('#settings-live-preview');
+      if (preview) {
+        preview.className = `settings-live-preview settings-live-preview--${theme}`;
+      }
     });
   });
 
-  // Font pills
-  modal.querySelectorAll('[data-set-font]').forEach((btn) => {
+  pane.querySelectorAll('[data-set-font]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const fontFamily = btn.dataset.setFont;
       saveSettings({ fontFamily });
-      modal.querySelectorAll('[data-set-font]').forEach((b) =>
+      pane.querySelectorAll('[data-set-font]').forEach((b) =>
         b.classList.toggle('is-active', b === btn)
       );
     });
   });
 
-  // Reading mode
-  modal.querySelectorAll('[data-set-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const readingMode = btn.dataset.setMode;
-      saveSettings({ readingMode });
-      modal.querySelectorAll('[data-set-mode]').forEach((b) =>
-        b.classList.toggle('is-active', b === btn)
-      );
-    });
-  });
-
-  // Accent
-  modal.querySelectorAll('[data-set-accent]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const accent = btn.dataset.setAccent;
-      saveSettings({ accent });
-      modal.querySelectorAll('[data-set-accent]').forEach((b) =>
-        b.classList.toggle('is-active', b === btn)
-      );
-    });
-  });
-
-  // Sliders
-  const sizeInput = modal.querySelector('#set-font-size');
-  const sizeVal = modal.querySelector('#val-font-size');
+  const sizeInput = pane.querySelector('#set-font-size');
+  const sizeVal = pane.querySelector('#val-font-size');
   sizeInput?.addEventListener('input', () => {
     const fontSize = Number(sizeInput.value);
     if (sizeVal) sizeVal.textContent = `${fontSize} px`;
     saveSettings({ fontSize });
   });
 
-  const lhInput = modal.querySelector('#set-line-height');
-  const lhVal = modal.querySelector('#val-line-height');
+  const lhInput = pane.querySelector('#set-line-height');
+  const lhVal = pane.querySelector('#val-line-height');
   lhInput?.addEventListener('input', () => {
     const lineHeight = Number(lhInput.value);
     if (lhVal) lhVal.textContent = lineHeight.toFixed(2);
     saveSettings({ lineHeight });
   });
 
-  const widthInput = modal.querySelector('#set-content-width');
-  const widthVal = modal.querySelector('#val-content-width');
+  const widthInput = pane.querySelector('#set-content-width');
+  const widthVal = pane.querySelector('#val-content-width');
   widthInput?.addEventListener('input', () => {
     const contentWidth = Number(widthInput.value);
     if (widthVal) widthVal.textContent = `${contentWidth} px`;
     saveSettings({ contentWidth });
   });
 
-  const rateInput = modal.querySelector('#set-speech-rate');
-  const rateVal = modal.querySelector('#val-speech-rate');
+  // Reading & Sound tab
+  pane.querySelectorAll('[data-set-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const readingMode = btn.dataset.setMode;
+      saveSettings({ readingMode });
+      pane.querySelectorAll('[data-set-mode]').forEach((b) =>
+        b.classList.toggle('is-active', b === btn)
+      );
+    });
+  });
+
+  pane.querySelector('#set-highlight-saved')?.addEventListener('change', (e) => {
+    saveSettings({ highlightSavedWords: Boolean(e.target.checked) });
+  });
+
+  pane.querySelector('#set-auto-speak')?.addEventListener('change', (e) => {
+    saveSettings({ autoSpeak: Boolean(e.target.checked) });
+  });
+
+  pane.querySelectorAll('[data-set-accent]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const accent = btn.dataset.setAccent;
+      saveSettings({ accent });
+      pane.querySelectorAll('[data-set-accent]').forEach((b) =>
+        b.classList.toggle('is-active', b === btn)
+      );
+    });
+  });
+
+  const rateInput = pane.querySelector('#set-speech-rate');
+  const rateVal = pane.querySelector('#val-speech-rate');
   rateInput?.addEventListener('input', () => {
     const speechRate = Number(rateInput.value);
     if (rateVal) rateVal.textContent = `${speechRate.toFixed(2)}×`;
     saveSettings({ speechRate });
   });
 
-  // Toggles
-  modal.querySelector('#set-highlight-saved')?.addEventListener('change', (e) => {
-    saveSettings({ highlightSavedWords: Boolean(e.target.checked) });
+  pane.querySelector('#btn-test-voice')?.addEventListener('click', () => {
+    const cur = getSettings();
+    speakWord('wonderful', { accent: cur.accent, rate: cur.speechRate });
   });
 
-  modal.querySelector('#set-auto-speak')?.addEventListener('change', (e) => {
-    saveSettings({ autoSpeak: Boolean(e.target.checked) });
-  });
-
-  // LexiLab Sync controls
-  modal.querySelector('#set-lexilab-autosync')?.addEventListener('change', (e) => {
+  // LexiLab tab
+  pane.querySelector('#set-lexilab-autosync')?.addEventListener('change', (e) => {
     saveSettings({ lexilabAutoSync: Boolean(e.target.checked) });
     refreshLexiLabStatusInModal(getLexiLabSyncStatus());
   });
 
-  const lexilabCodeInput = modal.querySelector('#set-lexilab-code');
-  const lexilabConnectBtn = modal.querySelector('#btn-lexilab-connect');
-  const lexilabDisconnectBtn = modal.querySelector('#btn-lexilab-disconnect');
-  const lexilabSyncNowBtn = modal.querySelector('#btn-lexilab-sync-now');
+  const lexilabCodeInput = pane.querySelector('#set-lexilab-code');
+  const lexilabConnectBtn = pane.querySelector('#btn-lexilab-connect');
+  const lexilabDisconnectBtn = pane.querySelector('#btn-lexilab-disconnect');
+  const lexilabSyncNowBtn = pane.querySelector('#btn-lexilab-sync-now');
 
   lexilabConnectBtn?.addEventListener('click', async () => {
     const raw = lexilabCodeInput?.value.trim() || '';
@@ -647,8 +810,9 @@ function bindSettingsModalEvents(modal) {
     try {
       await connectLexiLab(raw);
       showToast('LexiLab подключён и синхронизирован', 'success');
-      if (settingsModalOpen) {
-        renderSettingsModalContent(modal);
+      if (settingsModalOpen && activeSettingsTab === 'lexilab') {
+        pane.innerHTML = renderSettingsPaneHTML('lexilab');
+        bindSettingsPaneEvents(pane, modal);
       }
     } catch (err) {
       showToast(err?.message || 'Не удалось подключить LexiLab', 'error');
@@ -660,8 +824,9 @@ function bindSettingsModalEvents(modal) {
   lexilabDisconnectBtn?.addEventListener('click', () => {
     disconnectLexiLab();
     showToast('Токен LexiLab отключён в Folio', 'info');
-    if (settingsModalOpen) {
-      renderSettingsModalContent(modal);
+    if (settingsModalOpen && activeSettingsTab === 'lexilab') {
+      pane.innerHTML = renderSettingsPaneHTML('lexilab');
+      bindSettingsPaneEvents(pane, modal);
     }
   });
 
@@ -688,10 +853,10 @@ function bindSettingsModalEvents(modal) {
     }
   });
 
-  // AI settings
-  const aiProviderSelect = modal.querySelector('#set-ai-provider');
-  const aiFieldsWrap = modal.querySelector('#settings-ai-fields');
-  const aiModelInput = modal.querySelector('#set-ai-model');
+  // AI & Server tab
+  const aiProviderSelect = pane.querySelector('#set-ai-provider');
+  const aiFieldsWrap = pane.querySelector('#settings-ai-fields');
+  const aiModelInput = pane.querySelector('#set-ai-model');
 
   aiProviderSelect?.addEventListener('change', () => {
     const aiProvider = aiProviderSelect.value;
@@ -703,18 +868,18 @@ function bindSettingsModalEvents(modal) {
     }
   });
 
-  modal.querySelector('#set-ai-key')?.addEventListener('change', (e) => {
+  pane.querySelector('#set-ai-key')?.addEventListener('change', (e) => {
     saveSettings({ aiApiKey: e.target.value.trim() });
   });
 
-  modal.querySelector('#set-ai-model')?.addEventListener('change', (e) => {
+  pane.querySelector('#set-ai-model')?.addEventListener('change', (e) => {
     saveSettings({ aiModel: e.target.value.trim() });
   });
 
-  // Server URL & Test Connection
-  const serverUrlInput = modal.querySelector('#set-server-url');
-  const testServerBtn = modal.querySelector('#btn-test-server');
-  const serverHint = modal.querySelector('#settings-server-hint');
+  const serverUrlInput = pane.querySelector('#set-server-url');
+  const testServerBtn = pane.querySelector('#btn-test-server');
+  const serverHint = pane.querySelector('#settings-server-hint');
+  const buildInfo = `Folio v${APP_VERSION}${BUILD_NUMBER > 0 ? ` (сборка #${BUILD_NUMBER})` : ''}`;
 
   serverUrlInput?.addEventListener('change', () => {
     saveSettings({ serverUrl: serverUrlInput.value.trim() });
@@ -733,12 +898,12 @@ function bindSettingsModalEvents(modal) {
       if (status.online) {
         const ttsMsg = status.features?.tts ? ' · Edge TTS активен' : '';
         if (serverHint) {
-          serverHint.textContent = `Подключён (${status.apiBase})${ttsMsg} · Folio v${APP_VERSION}`;
+          serverHint.textContent = `Подключён (${status.apiBase})${ttsMsg} · ${buildInfo}`;
         }
         showToast(`Сервер подключён${ttsMsg}`, 'success');
       } else {
         if (serverHint) {
-          serverHint.textContent = `Сервер недоступен — работает автономный PWA-режим · Folio v${APP_VERSION}`;
+          serverHint.textContent = `Сервер недоступен — автономный PWA-режим · ${buildInfo}`;
         }
         showToast('Локальный сервер не найден — работает автономный режим', 'info');
       }
@@ -749,11 +914,20 @@ function bindSettingsModalEvents(modal) {
   });
 }
 
+function formatLexiLabStatusTitle(status) {
+  if (!status) return 'Локальный режим';
+  if (status.state === 'syncing') return 'Синхронизация с LexiLab...';
+  if (status.state === 'error') return 'Ошибка синхронизации';
+  if (status.hasGistToken) return 'Подключён к GitHub Gist';
+  if (status.hasLocalOriginLexiLab) return 'Локальный синк активен';
+  return 'Облако не подключено';
+}
+
 function formatLexiLabStatusText(status) {
   if (!status) return '';
-  if (status.state === 'syncing') return 'Синхронизация с LexiLab...';
+  if (status.state === 'syncing') return 'Отправляем изменения в LexiLab...';
   if (status.state === 'error' && status.error) {
-    return `Ошибка синхронизации: ${status.error}`;
+    return status.error;
   }
 
   let base = '';
@@ -761,12 +935,12 @@ function formatLexiLabStatusText(status) {
   if (status.hasGistToken) {
     base =
       status.gistSource === 'shared-origin'
-        ? `Подключён к GitHub Gist (обнаружен из LexiLab) · ${autoNote}`
-        : `Подключён к GitHub Gist · ${autoNote}`;
+        ? `Токен обнаружен из LexiLab · ${autoNote}`
+        : `Колода «Книги (Folio)» · ${autoNote}`;
   } else if (status.hasLocalOriginLexiLab) {
-    base = `Локальный синк на домене github.io · ${autoNote}`;
+    base = `Общий домен github.io · ${autoNote}`;
   } else {
-    base = 'Только локально (вставьте код LL1:... для синхронизации между устройствами)';
+    base = 'Вставьте код LL1:... для синхронизации между устройствами';
   }
 
   if (status.lastSync) {
@@ -784,11 +958,16 @@ function formatLexiLabStatusText(status) {
 }
 
 function refreshLexiLabStatusInModal(status) {
-  if (!settingsModalOpen) return;
-  const el = document.getElementById('settings-lexilab-status');
-  if (el) {
-    el.textContent = formatLexiLabStatusText(status || getLexiLabSyncStatus());
+  if (!settingsModalOpen || activeSettingsTab !== 'lexilab') return;
+  const s = status || getLexiLabSyncStatus();
+  const banner = document.getElementById('settings-lexilab-banner');
+  const titleEl = document.getElementById('settings-lexilab-status-title');
+  const subEl = document.getElementById('settings-lexilab-status');
+  if (banner) {
+    banner.classList.toggle('is-connected', Boolean(s.hasGistToken || s.hasLocalOriginLexiLab));
   }
+  if (titleEl) titleEl.textContent = formatLexiLabStatusTitle(s);
+  if (subEl) subEl.textContent = formatLexiLabStatusText(s);
 }
 
 /* =========================================================================
@@ -819,7 +998,11 @@ async function bootstrap() {
   // 1. Apply theme & typography immediately to prevent FOUC
   applySettingsToDocument(getSettings());
 
-  // 2. Wire header navigation & global chrome
+  // 2. Eagerly warm offline quick dictionary & browser TTS voices (0ms word clicks!)
+  preloadQuickDict().catch(() => {});
+  preloadVoices();
+
+  // 3. Wire header navigation & global chrome
   document.getElementById('brand-home')?.addEventListener('click', () => {
     navigateTo('library');
   });
@@ -836,7 +1019,7 @@ async function bootstrap() {
   });
 
   document.getElementById('server-status-badge')?.addEventListener('click', () => {
-    openSettingsModal();
+    openSettingsModal('advanced');
   });
 
   document.getElementById('settings-modal-backdrop')?.addEventListener('click', () => {
@@ -849,7 +1032,7 @@ async function bootstrap() {
     }
   });
 
-  // 3. Global app events
+  // 4. Global app events
   window.addEventListener('folio:settings-changed', (e) => {
     applySettingsToDocument(e.detail || getSettings());
   });
@@ -870,16 +1053,16 @@ async function bootstrap() {
     refreshLexiLabStatusInModal(e.detail);
   });
 
-  window.addEventListener('folio:open-settings', () => {
-    openSettingsModal();
+  window.addEventListener('folio:open-settings', (e) => {
+    openSettingsModal(e.detail?.tab || null);
   });
 
-  // 4. Initialize Word UI listeners
+  // 5. Initialize Word UI listeners
   initWordUI({
-    onOpenSettings: () => openSettingsModal(),
+    onOpenSettings: (tab) => openSettingsModal(tab),
   });
 
-  // 5. Initialize IndexedDB storage (seeds demo books on first visit)
+  // 6. Initialize IndexedDB storage (seeds demo books on first visit)
   try {
     await initStorage();
   } catch (err) {
@@ -887,13 +1070,13 @@ async function bootstrap() {
     showToast('Не удалось инициализировать локальное хранилище', 'error');
   }
 
-  // 6. Render initial view & badges immediately (don't block on backend probe)
+  // 7. Render initial view & badges immediately
   await Promise.all([
     refreshNavBadges(),
     navigateTo('library'),
   ]);
 
-  // 7. Detect optional Python backend & register auto-updating SW in background
+  // 8. Detect optional Python backend & register auto-updating SW in background
   detectBackend().then((status) => updateServerStatusBadge(status));
   registerAppServiceWorker().catch(() => {});
 }

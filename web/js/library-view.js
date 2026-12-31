@@ -1,7 +1,5 @@
 /**
- * Folio — Library & Bookshelf View (`#view-library`)
- * Drag-and-drop book uploader, Continue Reading featured banner,
- * searchable tactile bookshelf grid, and book management.
+ * Folio — Library Bookshelf (`#view-library`) & Dedicated Upload Studio (`#view-upload`)
  */
 
 import { getAllBooks, saveBook, deleteBook } from './storage.js';
@@ -10,19 +8,49 @@ import { showToast } from './app.js';
 
 const FORMAT_LABELS = ['PDF', 'EPUB', 'FB2', 'DOCX', 'TXT', 'MD'];
 
+const FORMAT_CARDS = [
+  {
+    badge: 'PDF',
+    name: 'Smart Reflow',
+    desc: 'Убирает колонтитулы и номера страниц, склеивает переносы слов и строит удобные абзацы.',
+  },
+  {
+    badge: 'EPUB',
+    name: 'Электронная книга',
+    desc: 'Сохраняет оглавление, структуру глав, заголовки, цитаты и оригинальную обложку.',
+  },
+  {
+    badge: 'FB2',
+    name: 'FictionBook XML',
+    desc: 'Мгновенно извлекает секции, названия глав, эпиграфы, цитаты и встроенную обложку.',
+  },
+  {
+    badge: 'DOCX',
+    name: 'Microsoft Word',
+    desc: 'Разбивает текст по стилям заголовков и аккуратно переносит все абзацы книги.',
+  },
+  {
+    badge: 'TXT · MD',
+    name: 'Текст и Markdown',
+    desc: 'Автоматически находит главы по заголовкам и формирует сбалансированные разделы.',
+  },
+];
+
 let cachedBooks = [];
 let searchQuery = '';
 let isUploading = false;
-let currentCallbacks = { onOpenBook: () => {} };
+let currentCallbacks = {
+  onOpenBook: () => {},
+  onGoToUpload: () => {},
+};
 
 /* =========================================================================
- * Main Render Entry
+ * 1. CLEAN LIBRARY VIEW (`#view-library`)
  * ========================================================================= */
 
 export async function renderLibraryView(callbacks = {}) {
-  if (callbacks.onOpenBook) {
-    currentCallbacks.onOpenBook = callbacks.onOpenBook;
-  }
+  if (callbacks.onOpenBook) currentCallbacks.onOpenBook = callbacks.onOpenBook;
+  if (callbacks.onGoToUpload) currentCallbacks.onGoToUpload = callbacks.onGoToUpload;
 
   const container = document.getElementById('view-library');
   if (!container) return;
@@ -34,10 +62,6 @@ export async function renderLibraryView(callbacks = {}) {
     cachedBooks = [];
   }
 
-  const acceptList = Array.isArray(SUPPORTED_EXTENSIONS)
-    ? SUPPORTED_EXTENSIONS.join(',')
-    : '.pdf,.epub,.fb2,.docx,.txt,.md';
-
   const recentBook = getFeaturedBook(cachedBooks);
 
   container.innerHTML = `
@@ -47,32 +71,19 @@ export async function renderLibraryView(callbacks = {}) {
           <div class="library-hero__eyebrow">Личная библиотека</div>
           <h1 class="library-hero__title">Читайте английские книги с удовольствием</h1>
           <p class="library-hero__subtitle">
-            Нажимайте на любое слово для мгновенного перевода, озвучки, разбора времён и сохранения в карточки.
+            Нажимайте на любое слово для мгновенного перевода, озвучки, разбора времён и сохранения в словарь.
           </p>
         </div>
+        <div class="library-hero__actions">
+          <button type="button" class="btn btn--primary" id="btn-library-go-upload">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+            <span>Загрузить книгу</span>
+          </button>
+        </div>
       </header>
-
-      <div class="upload-dropzone" id="book-dropzone" role="button" tabindex="0" aria-label="Загрузить книгу">
-        <input id="book-file-input" type="file" accept="${escapeAttr(acceptList)}" hidden>
-        <div class="upload-dropzone__icon" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="17 8 12 3 7 8"/>
-            <line x1="12" y1="3" x2="12" y2="15"/>
-          </svg>
-        </div>
-        <div class="upload-dropzone__title">Загрузить книгу в библиотеку</div>
-        <div class="upload-dropzone__hint">Перетащите файл сюда или нажмите, чтобы выбрать на устройстве</div>
-        <div class="format-pills" aria-label="Поддерживаемые форматы">
-          ${FORMAT_LABELS.map((fmt) => `<span class="format-pill">${fmt}</span>`).join('')}
-        </div>
-        <div class="upload-progress" id="upload-progress" hidden>
-          <div class="upload-progress__label" id="upload-progress-label">Обработка книги...</div>
-          <div class="progress-bar">
-            <div class="progress-bar__fill" id="upload-progress-fill" style="width: 12%"></div>
-          </div>
-        </div>
-      </div>
 
       ${recentBook ? renderContinueCardHTML(recentBook) : ''}
 
@@ -89,7 +100,7 @@ export async function renderLibraryView(callbacks = {}) {
                 <line x1="21" y1="21" x2="16.65" y2="16.65"/>
               </svg>
               <input id="library-search-input" class="search-field__input" type="search"
-                placeholder="Поиск по названию или автору..."
+                placeholder="Поиск книг и авторов..."
                 value="${escapeAttr(searchQuery)}"
                 aria-label="Поиск книг">
             </div>
@@ -104,6 +115,89 @@ export async function renderLibraryView(callbacks = {}) {
   `;
 
   bindLibraryEvents(container);
+}
+
+/* =========================================================================
+ * 2. DEDICATED UPLOAD STUDIO VIEW (`#view-upload`)
+ * ========================================================================= */
+
+export function renderUploadView(callbacksOrHandler = {}) {
+  const onOpenBook =
+    typeof callbacksOrHandler === 'function'
+      ? callbacksOrHandler
+      : callbacksOrHandler.onOpenBook || currentCallbacks.onOpenBook;
+  if (onOpenBook) currentCallbacks.onOpenBook = onOpenBook;
+
+  const container = document.getElementById('view-upload');
+  if (!container) return;
+
+  const acceptList = Array.isArray(SUPPORTED_EXTENSIONS)
+    ? SUPPORTED_EXTENSIONS.join(',')
+    : '.pdf,.epub,.fb2,.docx,.txt,.md';
+
+  container.innerHTML = `
+    <div class="upload-page">
+      <header class="upload-hero">
+        <div class="upload-hero__eyebrow">Импорт книг</div>
+        <h1 class="upload-hero__title">Загрузите книгу на английском</h1>
+        <p class="upload-hero__subtitle">
+          Выберите файл с устройства или перетащите его сюда — книга аккуратно обработается и сразу откроется для чтения.
+        </p>
+      </header>
+
+      <div class="upload-dropzone upload-dropzone--hero" id="book-dropzone" role="button" tabindex="0" aria-label="Загрузить книгу">
+        <input id="book-file-input" type="file" accept="${escapeAttr(acceptList)}" hidden>
+        <div class="upload-dropzone__icon" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+        </div>
+        <div class="upload-dropzone__title">Перетащите файл сюда или нажмите для выбора</div>
+        <div class="upload-dropzone__hint">Поддерживаются популярные форматы электронных книг и документов</div>
+        <div class="format-pills" aria-label="Поддерживаемые форматы">
+          ${FORMAT_LABELS.map((fmt) => `<span class="format-pill">${fmt}</span>`).join('')}
+        </div>
+        <div class="upload-progress" id="upload-progress" hidden>
+          <div class="upload-progress__label" id="upload-progress-label">Обработка книги...</div>
+          <div class="progress-bar">
+            <div class="progress-bar__fill" id="upload-progress-fill" style="width: 12%"></div>
+          </div>
+        </div>
+      </div>
+
+      <section class="upload-formats-section" aria-label="Возможности форматов">
+        <h2 class="upload-formats-title">Умная обработка форматов (Smart Reflow)</h2>
+        <div class="upload-formats-grid">
+          ${FORMAT_CARDS.map(
+            (card) => `
+            <article class="upload-format-card">
+              <div class="upload-format-card__head">
+                <span class="upload-format-card__badge">${escapeHtml(card.badge)}</span>
+                <span class="upload-format-card__name">${escapeHtml(card.name)}</span>
+              </div>
+              <p class="upload-format-card__desc">${escapeHtml(card.desc)}</p>
+            </article>
+          `
+          ).join('')}
+        </div>
+      </section>
+
+      <div class="upload-tip-banner">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0; color: var(--accent);" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="16" x2="12" y2="12"/>
+          <line x1="12" y1="8" x2="12.01" y2="8"/>
+        </svg>
+        <span>
+          Все загруженные книги сохраняются локально прямо в вашем браузере (IndexedDB) и доступны для чтения офлайн.
+        </span>
+      </div>
+    </div>
+  `;
+
+  bindUploadDropzoneEvents(container);
 }
 
 /* =========================================================================
@@ -198,6 +292,7 @@ function renderBooksGridHTML(books) {
         </div>
         <h3 class="empty-state__title">Книжная полка пока пуста</h3>
         <p class="empty-state__text">Загрузите книгу в формате PDF, EPUB, FB2, DOCX или TXT, чтобы начать чтение.</p>
+        <button type="button" class="btn btn--primary" data-go-upload>Загрузить книгу</button>
       </div>
     `;
   }
@@ -250,66 +345,10 @@ function renderBookCardHTML(book) {
  * ========================================================================= */
 
 function bindLibraryEvents(container) {
-  const dropzone = container.querySelector('#book-dropzone');
-  const fileInput = container.querySelector('#book-file-input');
+  container.querySelector('#btn-library-go-upload')?.addEventListener('click', () => {
+    currentCallbacks.onGoToUpload();
+  });
 
-  if (dropzone && fileInput) {
-    dropzone.addEventListener('click', (e) => {
-      if (isUploading) return;
-      if (e.target === fileInput) return;
-      fileInput.click();
-    });
-
-    dropzone.addEventListener('keydown', (e) => {
-      if (isUploading) return;
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        fileInput.click();
-      }
-    });
-
-    fileInput.addEventListener('change', () => {
-      const file = fileInput.files?.[0];
-      if (file) {
-        handleBookUpload(file, container);
-      }
-      fileInput.value = '';
-    });
-
-    let dragDepth = 0;
-    dropzone.addEventListener('dragenter', (e) => {
-      e.preventDefault();
-      if (isUploading) return;
-      dragDepth += 1;
-      dropzone.classList.add('is-dragover');
-    });
-
-    dropzone.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-    });
-
-    dropzone.addEventListener('dragleave', (e) => {
-      e.preventDefault();
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0) {
-        dropzone.classList.remove('is-dragover');
-      }
-    });
-
-    dropzone.addEventListener('drop', (e) => {
-      e.preventDefault();
-      dragDepth = 0;
-      dropzone.classList.remove('is-dragover');
-      if (isUploading) return;
-      const file = e.dataTransfer?.files?.[0];
-      if (file) {
-        handleBookUpload(file, container);
-      }
-    });
-  }
-
-  // Search filter without losing focus
   const searchInput = container.querySelector('#library-search-input');
   searchInput?.addEventListener('input', () => {
     searchQuery = searchInput.value;
@@ -324,8 +363,12 @@ function bindLibraryEvents(container) {
     }
   });
 
-  // Delegated open & delete clicks (idempotent across re-renders)
   container.onclick = async (e) => {
+    if (e.target.closest('[data-go-upload]')) {
+      currentCallbacks.onGoToUpload();
+      return;
+    }
+
     const deleteBtn = e.target.closest('[data-delete-book]');
     if (deleteBtn) {
       e.stopPropagation();
@@ -364,6 +407,66 @@ function bindLibraryEvents(container) {
       }
     }
   };
+}
+
+function bindUploadDropzoneEvents(container) {
+  const dropzone = container.querySelector('#book-dropzone');
+  const fileInput = container.querySelector('#book-file-input');
+  if (!dropzone || !fileInput) return;
+
+  dropzone.addEventListener('click', (e) => {
+    if (isUploading) return;
+    if (e.target === fileInput) return;
+    fileInput.click();
+  });
+
+  dropzone.addEventListener('keydown', (e) => {
+    if (isUploading) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      fileInput.click();
+    }
+  });
+
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files?.[0];
+    if (file) {
+      handleBookUpload(file, container);
+    }
+    fileInput.value = '';
+  });
+
+  let dragDepth = 0;
+  dropzone.addEventListener('dragenter', (e) => {
+    e.preventDefault();
+    if (isUploading) return;
+    dragDepth += 1;
+    dropzone.classList.add('is-dragover');
+  });
+
+  dropzone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  });
+
+  dropzone.addEventListener('dragleave', (e) => {
+    e.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
+      dropzone.classList.remove('is-dragover');
+    }
+  });
+
+  dropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    dropzone.classList.remove('is-dragover');
+    if (isUploading) return;
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      handleBookUpload(file, container);
+    }
+  });
 }
 
 /* =========================================================================

@@ -12,7 +12,7 @@ import {
 import { getSettings } from './config.js';
 import { LEXILAB_URL, syncAllToLexiLab } from './lexilab-sync.js';
 import { speakWord, stopSpeech } from './tts.js';
-import { openWordDrawerForWord } from './word-ui.js';
+import { openWordDrawer } from './word-ui.js';
 import { showToast } from './app.js';
 
 /* =========================================================================
@@ -139,7 +139,7 @@ export async function renderVocabView(callbacks = {}) {
                 <line x1="21" y1="21" x2="16.65" y2="16.65"/>
               </svg>
               <input id="vocab-search-input" class="search-field__input" type="search"
-                placeholder="Поиск слова или перевода..."
+                placeholder="Поиск слов..."
                 value="${escapeAttr(vocabSearch)}"
                 aria-label="Поиск по словарю">
             </div>
@@ -360,7 +360,7 @@ function bindVocabEvents(container) {
     if (openBtn) {
       const item = vocabItems.find((i) => i.id === openBtn.dataset.vocabOpen);
       if (item) {
-        openWordDrawerForWord(item.word, {
+        openWordDrawer(item.word, {
           sentence: item.contextSentence || '',
           sentenceTranslation: item.contextTranslation || '',
           bookId: item.bookId,

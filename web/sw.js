@@ -30,6 +30,7 @@ const APP_SHELL_ASSETS = [
   './js/reader-view.js',
   './js/word-ui.js',
   './js/vocab-view.js',
+  './data/quick-dict.json',
   './icons/icon.svg',
   './icons/icon-maskable.svg',
 ];

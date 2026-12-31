@@ -1,8 +1,14 @@
 /**
- * Folio — Compact Word Popover (`#word-popover`) & Slide-Over Detailed Word Drawer (`#word-drawer`)
- * Provides instant click-to-translate popover, inline sentence translation, US/UK pronunciation,
- * save-to-vocabulary toggle, full meanings + Russian examples, complete verb conjugation &
- * 12+4 tenses table, phrasal verbs, clickable synonyms/antonyms, and optional AI context.
+ * Folio — Instant 0ms Translation & 3-Click In-Place Expanding Word Popover (`#word-popover`)
+ *
+ * State machine on any book word element:
+ *  - Click 1 on word X: synchronously speaks X (0ms) + instant compact popover via offline quick-dict,
+ *    while preloading full dictionary/examples/audio in the background.
+ *  - Click 2 on SAME word X (or clicking "Подробнее ↓" / translation area): expands `#word-popover`
+ *    in-place right next to word X with 4 tabs (Значения, Грамматика, Фразовые, AI-контекст).
+ *  - Click 3 on SAME word X: closes `#word-popover` cleanly.
+ *  - Centered mode (`openWordDrawer`) opens expanded `#word-popover` centered with `#word-popover-backdrop`
+ *    for Personal Vocabulary & clickable synonym inspection.
  */
 
 import { getSettings } from './config.js';
@@ -20,6 +26,8 @@ import {
   getPhrasalVerbs,
 } from './morphology.js';
 import {
+  getQuickWordSync,
+  fetchQuickTranslationFast,
   lookupWord,
   translateText,
   explainWordWithAI,
@@ -28,7 +36,10 @@ import { speakWord, speakSentence } from './tts.js';
 import { showToast, openSettingsModal } from './app.js';
 
 let initialized = false;
-let activeWordEl = null;
+let activeAnchorEl = null;
+let activeState = 'closed'; // 'closed' | 'compact' | 'expanded'
+let isCenteredMode = false;
+
 let currentContext = {
   word: '',
   lemma: '',
@@ -36,18 +47,21 @@ let currentContext = {
   bookId: null,
   bookTitle: '',
 };
-let currentData = null;
+let activeWordData = null;
+let activeDetailPromise = null;
+let activeDetailsLoaded = false;
+let quickLoading = false;
+
 let sentenceTranslation = null;
 let sentenceLoading = false;
 let isSaved = false;
 let savedVocabId = null;
-let drawerOpen = false;
 let activeTab = 'meanings';
 let aiState = { loading: false, data: null, error: null, forWord: '' };
 let lookupSeq = 0;
 
 let uiCallbacks = {
-  onOpenSettings: () => openSettingsModal(),
+  onOpenSettings: (tab) => openSettingsModal(tab),
 };
 
 /* =========================================================================
@@ -63,174 +77,407 @@ export function initWordUI(callbacks = {}) {
 
   document.addEventListener('mousedown', (e) => {
     const popover = document.getElementById('word-popover');
-    if (popover && !popover.hidden) {
-      if (!popover.contains(e.target) && !e.target.closest('.w')) {
-        closeWordPopover();
-      }
-    }
+    if (!popover || popover.hidden) return;
+    if (popover.contains(e.target)) return;
+    // Allow Click 2 / Click 3 on the same word (or Click 1 on another word) to reach reader-view click handler
+    if (!isCenteredMode && e.target.closest('.w')) return;
+    closeWordPopover();
+  });
+
+  document.getElementById('word-popover-backdrop')?.addEventListener('click', () => {
+    closeWordPopover();
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      if (drawerOpen) {
-        closeWordDrawer();
-      } else {
-        closeWordPopover();
-      }
+    if (e.key === 'Escape' && activeState !== 'closed') {
+      closeWordPopover();
     }
-  });
-
-  document.getElementById('word-drawer-backdrop')?.addEventListener('click', () => {
-    closeWordDrawer();
   });
 
   window.addEventListener('resize', () => {
     const popover = document.getElementById('word-popover');
-    if (popover && !popover.hidden && activeWordEl && document.body.contains(activeWordEl)) {
-      positionPopover(popover, activeWordEl);
+    if (
+      popover &&
+      !popover.hidden &&
+      !isCenteredMode &&
+      activeAnchorEl &&
+      document.body.contains(activeAnchorEl)
+    ) {
+      positionPopover(popover, activeAnchorEl, activeState === 'expanded');
     }
   }, { passive: true });
 }
 
 export function clearActiveWordHighlight() {
-  if (activeWordEl) {
-    activeWordEl.classList.remove('w--active');
-    activeWordEl = null;
+  if (activeAnchorEl) {
+    activeAnchorEl.classList.remove('w--active');
+    activeAnchorEl = null;
   }
   document.querySelectorAll('.w--active').forEach((el) => el.classList.remove('w--active'));
 }
 
-export function closeWordPopover({ keepHighlight = false } = {}) {
+export function closeWordPopover() {
+  lookupSeq += 1;
+  activeState = 'closed';
+  isCenteredMode = false;
+  activeDetailPromise = null;
+
   const popover = document.getElementById('word-popover');
+  const backdrop = document.getElementById('word-popover-backdrop');
   if (popover) {
     popover.hidden = true;
+    popover.classList.remove('word-popover--expanded', 'word-popover--centered', 'word-popover--above', 'word-popover--below');
+    popover.style.left = '';
+    popover.style.top = '';
     popover.innerHTML = '';
   }
-  if (!keepHighlight && !drawerOpen) {
-    clearActiveWordHighlight();
+  if (backdrop) {
+    backdrop.hidden = true;
   }
+  clearActiveWordHighlight();
 }
 
 export function closeWordDrawer() {
-  drawerOpen = false;
-  const drawer = document.getElementById('word-drawer');
-  const backdrop = document.getElementById('word-drawer-backdrop');
-  if (drawer) drawer.hidden = true;
-  if (backdrop) backdrop.hidden = true;
-  clearActiveWordHighlight();
+  closeWordPopover();
 }
 
 export function closeAllWordOverlays() {
   closeWordPopover();
-  closeWordDrawer();
 }
 
 /* =========================================================================
- * Compact Floating Word Popover (`#word-popover`)
+ * 3-Click Instant Popover Entry Point (`openWordPopover`)
  * ========================================================================= */
 
-export async function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
+export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
   const popover = document.getElementById('word-popover');
   if (!popover || !wordEl) return;
 
+  // --- CLICK 2 / CLICK 3 on the SAME word element ---
+  if (wordEl === activeAnchorEl && !isCenteredMode) {
+    if (activeState === 'compact') {
+      expandCurrentPopover();
+      return;
+    }
+    if (activeState === 'expanded') {
+      closeWordPopover();
+      return;
+    }
+  }
+
+  // --- CLICK 1 on word X (or switching from word A to word B) ---
   const clean = normalizeWord(rawWord);
   if (!clean) return;
 
-  clearActiveWordHighlight();
-  activeWordEl = wordEl;
-  activeWordEl.classList.add('w--active');
-
-  const seq = ++lookupSeq;
-  const morph = safeAnalyzeForm(rawWord);
-
-  currentContext = {
-    word: rawWord.trim(),
-    lemma: morph.lemma || clean,
-    sentence: String(sentence || '').trim(),
-    bookId: book?.id || null,
-    bookTitle: book?.title || '',
-  };
-  currentData = null;
-  sentenceTranslation = null;
-  sentenceLoading = false;
-  isSaved = false;
-  savedVocabId = null;
-  activeTab = 'meanings';
-  aiState = { loading: false, data: null, error: null, forWord: '' };
-
-  // Auto-speak right away if enabled in settings
+  // 1) IMMEDIATELY & SYNCHRONOUSLY pronounce the word (0ms, preserves user gesture!)
   const settings = getSettings();
   if (settings.autoSpeak) {
     speakWord(clean).catch(() => {});
   }
 
-  // Show loading popover immediately
-  popover.innerHTML = `
-    <div class="word-popover__arrow" aria-hidden="true"></div>
-    <div class="word-popover__header">
-      <div class="word-popover__title-group">
-        <div class="word-popover__word">${escapeHtml(currentContext.word)}</div>
-      </div>
-      <div class="word-popover__actions">
-        <button type="button" class="pop-icon-btn" data-pop-action="speak" title="Озвучить" aria-label="Озвучить слово">
-          ${iconSpeaker(16)}
-        </button>
-      </div>
-    </div>
-    <div class="word-popover__loading">
-      <div class="shimmer" style="height: 18px; width: 70%;"></div>
-      <div class="shimmer" style="height: 13px; width: 52%;"></div>
-    </div>
-  `;
+  clearActiveWordHighlight();
+  activeAnchorEl = wordEl;
+  activeAnchorEl.classList.add('w--active');
+
+  const seq = ++lookupSeq;
+  const morph = safeAnalyzeForm(rawWord);
+
+  activeState = 'compact';
+  isCenteredMode = false;
+  activeTab = 'meanings';
+  sentenceTranslation = null;
+  sentenceLoading = false;
+  isSaved = false;
+  savedVocabId = null;
+  aiState = { loading: false, data: null, error: null, forWord: '' };
+
+  currentContext = {
+    word: String(rawWord).trim(),
+    lemma: morph.lemma || clean,
+    sentence: String(sentence || '').trim(),
+    bookId: book?.id || null,
+    bookTitle: book?.title || '',
+  };
+
+  // Hide backdrop & ensure compact classes
+  const backdrop = document.getElementById('word-popover-backdrop');
+  if (backdrop) backdrop.hidden = true;
+  popover.classList.remove('word-popover--expanded', 'word-popover--centered');
+
+  // 2) Synchronous 0ms lookup from RAM / offline quick-dict.json!
+  const quickSync = safeQuickWordSync(rawWord);
+  if (quickSync && quickSync.quickTranslation) {
+    activeWordData = enrichLookupData(quickSync, morph, rawWord);
+    activeDetailsLoaded = Boolean(quickSync.detailsLoaded);
+    quickLoading = false;
+  } else {
+    activeWordData = enrichLookupData(
+      { quickTranslation: '', isInstant: false, detailsLoaded: false },
+      morph,
+      rawWord
+    );
+    activeDetailsLoaded = false;
+    quickLoading = true;
+  }
+  currentContext.lemma = activeWordData.lemma || currentContext.lemma;
+
+  // Render compact popover IMMEDIATELY (0ms!)
+  renderCompactPopover(popover);
   popover.hidden = false;
-  positionPopover(popover, wordEl);
+  positionPopover(popover, wordEl, false);
+
+  // Fast fallback ONLY when word wasn't in quick-dict / chapter cache yet
+  if (quickLoading) {
+    fetchQuickTranslationFast(rawWord)
+      .then((fastTr) => {
+        if (seq !== lookupSeq) return;
+        quickLoading = false;
+        if (fastTr && !activeWordData.quickTranslation) {
+          activeWordData.quickTranslation = fastTr;
+        }
+        if (activeState === 'compact' && !popover.hidden) {
+          renderCompactPopover(popover);
+          positionPopover(popover, wordEl, false);
+        } else if (activeState === 'expanded' && !popover.hidden) {
+          const trEl = popover.querySelector('.word-popover__exp-tr');
+          if (trEl && activeWordData.quickTranslation) {
+            trEl.textContent = activeWordData.quickTranslation;
+          }
+        }
+      })
+      .catch(() => {
+        if (seq !== lookupSeq) return;
+        quickLoading = false;
+        if (activeState === 'compact' && !popover.hidden) {
+          renderCompactPopover(popover);
+        }
+      });
+  }
+
+  // Check saved status in IndexedDB asynchronously
+  getVocabByLemma(currentContext.lemma)
+    .then((vocabMatch) => {
+      if (seq !== lookupSeq) return;
+      isSaved = Boolean(vocabMatch);
+      savedVocabId = vocabMatch?.id || null;
+      syncSavedButtonsInPopover(popover);
+    })
+    .catch(() => {});
+
+  // 3) Simultaneously preload full definitions, EN+RU examples & native audio in background!
+  activeDetailPromise = lookupWord(rawWord, currentContext.sentence)
+    .then(async (fullResult) => {
+      if (seq !== lookupSeq) return null;
+      const prevQuick = activeWordData?.quickTranslation || '';
+      const merged = enrichLookupData(fullResult, morph, rawWord);
+      if (!merged.quickTranslation && prevQuick) {
+        merged.quickTranslation = prevQuick;
+      }
+      activeWordData = merged;
+      activeDetailsLoaded = true;
+      quickLoading = false;
+
+      if (merged.lemma && merged.lemma !== currentContext.lemma) {
+        currentContext.lemma = merged.lemma;
+        const vocabMatch = await getVocabByLemma(merged.lemma).catch(() => null);
+        if (seq !== lookupSeq) return null;
+        if (vocabMatch) {
+          isSaved = true;
+          savedVocabId = vocabMatch.id;
+        }
+      }
+
+      if (activeState === 'compact' && !popover.hidden) {
+        renderCompactPopover(popover);
+        if (activeAnchorEl) positionPopover(popover, activeAnchorEl, false);
+      } else if (activeState === 'expanded' && !popover.hidden) {
+        renderExpandedPopover(popover);
+        if (!isCenteredMode && activeAnchorEl) {
+          positionPopover(popover, activeAnchorEl, true);
+        }
+      }
+      return activeWordData;
+    })
+    .catch(() => {
+      if (seq !== lookupSeq) return null;
+      activeDetailsLoaded = true;
+      quickLoading = false;
+      if (activeState === 'compact' && !popover.hidden) {
+        renderCompactPopover(popover);
+      } else if (activeState === 'expanded' && !popover.hidden) {
+        updateExpandedBodyOnly();
+      }
+      return activeWordData;
+    });
+}
+
+/* =========================================================================
+ * Centered Detailed Popover (for Vocabulary View & Synonym Chips)
+ * ========================================================================= */
+
+export async function openWordDrawer(rawWord, opts = {}) {
+  const popover = document.getElementById('word-popover');
+  const backdrop = document.getElementById('word-popover-backdrop');
+  if (!popover) return;
+
+  const clean = normalizeWord(rawWord);
+  if (!clean) return;
+
+  const keepAnchor = Boolean(opts.keepAnchor && activeAnchorEl && !isCenteredMode);
+  if (!keepAnchor) {
+    clearActiveWordHighlight();
+    isCenteredMode = true;
+  }
+
+  const seq = ++lookupSeq;
+  const morph = safeAnalyzeForm(rawWord);
+
+  activeState = 'expanded';
+  activeTab = opts.initialTab || 'meanings';
+  sentenceTranslation = opts.sentenceTranslation || null;
+  sentenceLoading = false;
+  isSaved = false;
+  savedVocabId = null;
+  aiState = { loading: false, data: null, error: null, forWord: '' };
+
+  currentContext = {
+    word: String(rawWord).trim(),
+    lemma: morph.lemma || clean,
+    sentence: String(opts.sentence || '').trim(),
+    bookId: opts.bookId || null,
+    bookTitle: opts.bookTitle || '',
+  };
+
+  const quickSync = safeQuickWordSync(rawWord);
+  activeWordData = enrichLookupData(quickSync || {}, morph, rawWord);
+  activeDetailsLoaded = Boolean(quickSync?.detailsLoaded);
+  currentContext.lemma = activeWordData.lemma || currentContext.lemma;
+
+  popover.classList.add('word-popover--expanded');
+  popover.classList.toggle('word-popover--centered', isCenteredMode);
+  if (isCenteredMode) {
+    popover.style.left = '';
+    popover.style.top = '';
+    if (backdrop) backdrop.hidden = false;
+  } else if (backdrop) {
+    backdrop.hidden = true;
+  }
+
+  renderExpandedPopover(popover);
+  popover.hidden = false;
+  if (!isCenteredMode && activeAnchorEl) {
+    positionPopover(popover, activeAnchorEl, true);
+  }
+
+  lazyTranslateContextSentence(seq);
 
   try {
-    const [lookupResult, existingVocab] = await Promise.all([
+    const [fullResult, vocabMatch] = await Promise.all([
       lookupWord(rawWord, currentContext.sentence),
       getVocabByLemma(currentContext.lemma),
     ]);
+    if (seq !== lookupSeq) return;
 
-    if (seq !== lookupSeq) return; // Stale request
+    const prevQuick = activeWordData?.quickTranslation || '';
+    activeWordData = enrichLookupData(fullResult, morph, rawWord);
+    if (!activeWordData.quickTranslation && prevQuick) {
+      activeWordData.quickTranslation = prevQuick;
+    }
+    activeDetailsLoaded = true;
 
-    currentData = enrichLookupData(lookupResult, morph, rawWord);
-    currentContext.lemma = currentData.lemma || currentContext.lemma;
-
-    // Also re-check saved status by resolved lemma if it changed
-    let vocabMatch = existingVocab;
-    if (!vocabMatch && currentContext.lemma !== (morph.lemma || clean)) {
-      vocabMatch = await getVocabByLemma(currentContext.lemma);
+    let match = vocabMatch;
+    if (!match && activeWordData.lemma && activeWordData.lemma !== currentContext.lemma) {
+      currentContext.lemma = activeWordData.lemma;
+      match = await getVocabByLemma(activeWordData.lemma).catch(() => null);
     }
     if (seq !== lookupSeq) return;
 
-    isSaved = Boolean(vocabMatch);
-    savedVocabId = vocabMatch?.id || null;
+    isSaved = Boolean(match);
+    savedVocabId = match?.id || null;
 
-    if (!popover.hidden) {
-      renderPopoverContent(popover);
-      positionPopover(popover, wordEl);
+    if (activeState === 'expanded' && !popover.hidden) {
+      renderExpandedPopover(popover);
+      if (!isCenteredMode && activeAnchorEl) {
+        positionPopover(popover, activeAnchorEl, true);
+      }
     }
-    if (drawerOpen) {
-      renderWordDrawer();
-    }
-  } catch (err) {
+  } catch {
     if (seq !== lookupSeq) return;
-    console.error('[Folio] Word lookup failed:', err);
-    currentData = enrichLookupData(null, morph, rawWord);
-    if (!popover.hidden) {
-      renderPopoverContent(popover);
-      positionPopover(popover, wordEl);
+    activeDetailsLoaded = true;
+    if (activeState === 'expanded' && !popover.hidden) {
+      renderExpandedPopover(popover);
     }
   }
 }
 
-function renderPopoverContent(popover) {
-  const data = currentData;
-  if (!data) return;
+export { openWordDrawer as openWordDrawerForWord };
 
+/* =========================================================================
+ * Expand / Collapse Transitions
+ * ========================================================================= */
+
+function expandCurrentPopover() {
+  const popover = document.getElementById('word-popover');
+  if (!popover || !activeWordData) return;
+
+  activeState = 'expanded';
+  activeTab = 'meanings';
+  popover.classList.add('word-popover--expanded');
+  popover.classList.remove('word-popover--centered');
+
+  renderExpandedPopover(popover);
+  if (activeAnchorEl) {
+    positionPopover(popover, activeAnchorEl, true);
+  }
+
+  lazyTranslateContextSentence(lookupSeq);
+}
+
+function collapseCurrentPopover() {
+  const popover = document.getElementById('word-popover');
+  if (!popover || isCenteredMode || !activeAnchorEl) {
+    closeWordPopover();
+    return;
+  }
+
+  activeState = 'compact';
+  popover.classList.remove('word-popover--expanded', 'word-popover--centered');
+  renderCompactPopover(popover);
+  positionPopover(popover, activeAnchorEl, false);
+}
+
+function lazyTranslateContextSentence(seq) {
+  if (!currentContext.sentence || sentenceTranslation || sentenceLoading) return;
+  const targetSentence = currentContext.sentence;
+  sentenceLoading = true;
+
+  translateText(targetSentence, 'en', 'ru')
+    .then((res) => {
+      if (seq !== lookupSeq) return;
+      sentenceTranslation = res?.translation || null;
+      sentenceLoading = false;
+      if (activeState === 'expanded' && activeTab === 'meanings') {
+        const ruEl = document.getElementById('drawer-context-ru');
+        if (ruEl && sentenceTranslation) {
+          ruEl.textContent = sentenceTranslation;
+          ruEl.hidden = false;
+        }
+      }
+    })
+    .catch(() => {
+      sentenceLoading = false;
+    });
+}
+
+/* =========================================================================
+ * Compact Popover Rendering
+ * ========================================================================= */
+
+function renderCompactPopover(popover) {
+  const data = activeWordData || {};
   const ipa = data.phonetic || data.phonetics?.us || data.phonetics?.uk || '';
-  const quickTr = data.quickTranslation || 'Перевод не найден';
-  const altTranslations = collectAltTranslations(data, quickTr);
+  const quickTr = data.quickTranslation || '';
+  const altTranslations = quickTr ? collectAltTranslations(data, quickTr) : [];
 
   popover.innerHTML = `
     <div class="word-popover__arrow" aria-hidden="true"></div>
@@ -252,8 +499,12 @@ function renderPopoverContent(popover) {
 
     ${data.formNote ? `<div class="word-popover__form-note">${escapeHtml(data.formNote)}</div>` : ''}
 
-    <div class="word-popover__body" data-pop-action="open-drawer" title="Нажмите для подробного разбора слова">
-      <div class="word-popover__translation">${escapeHtml(quickTr)}</div>
+    <div class="word-popover__body" data-pop-action="expand" title="Нажмите ещё раз на слово или сюда для подробного разбора">
+      ${quickTr
+        ? `<div class="word-popover__translation">${escapeHtml(quickTr)}</div>`
+        : quickLoading
+          ? `<div class="word-popover__inline-loading"><span class="inline-spinner" aria-hidden="true"></span><span>Переводим...</span></div>`
+          : `<div class="word-popover__translation">Перевод не найден</div>`}
       ${altTranslations.length > 0 ? `<div class="word-popover__alt">${escapeHtml(altTranslations.join(', '))}</div>` : ''}
     </div>
 
@@ -265,68 +516,13 @@ function renderPopoverContent(popover) {
              ${sentenceTranslation ? 'Скрыть перевод' : 'Перевести предложение'}
            </button>`
         : `<span></span>`}
-      <button type="button" class="pop-more-btn" data-pop-action="open-drawer">
-        Подробнее →
+      <button type="button" class="pop-more-btn" data-pop-action="expand">
+        Подробнее ↓
       </button>
     </div>
   `;
 
-  popover.onclick = async (e) => {
-    e.stopPropagation();
-    const target = e.target.closest('[data-pop-action]');
-    if (!target) return;
-
-    const action = target.dataset.popAction;
-    if (action === 'speak') {
-      speakWord(currentContext.word, { audioUrl: currentData?.audioUrl || null });
-      return;
-    }
-
-    if (action === 'speak-sentence') {
-      if (currentContext.sentence) speakSentence(currentContext.sentence);
-      return;
-    }
-
-    if (action === 'save') {
-      await toggleSaveCurrentWord();
-      renderPopoverContent(popover);
-      if (activeWordEl) positionPopover(popover, activeWordEl);
-      return;
-    }
-
-    if (action === 'translate-sentence') {
-      if (sentenceTranslation) {
-        sentenceTranslation = null;
-        renderPopoverContent(popover);
-        if (activeWordEl) positionPopover(popover, activeWordEl);
-        return;
-      }
-      if (sentenceLoading || !currentContext.sentence) return;
-      sentenceLoading = true;
-      renderPopoverContent(popover);
-      if (activeWordEl) positionPopover(popover, activeWordEl);
-
-      try {
-        const res = await translateText(currentContext.sentence, 'en', 'ru');
-        sentenceTranslation = res?.translation || 'Перевод недоступен';
-      } catch {
-        sentenceTranslation = 'Не удалось перевести предложение';
-      } finally {
-        sentenceLoading = false;
-        if (!popover.hidden) {
-          renderPopoverContent(popover);
-          if (activeWordEl) positionPopover(popover, activeWordEl);
-        }
-      }
-      return;
-    }
-
-    if (action === 'open-drawer') {
-      activeTab = 'meanings';
-      closeWordPopover({ keepHighlight: true });
-      openWordDrawer();
-    }
-  };
+  bindPopoverEvents(popover);
 }
 
 function renderPopoverSentenceBlock() {
@@ -348,202 +544,61 @@ function renderPopoverSentenceBlock() {
   `;
 }
 
-function positionPopover(popover, anchorEl) {
-  const margin = 12;
-  const gap = 10;
-  const rect = anchorEl.getBoundingClientRect();
-  const popRect = popover.getBoundingClientRect();
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-
-  const anchorCenterX = rect.left + rect.width / 2;
-  let left = anchorCenterX - popRect.width / 2;
-  left = Math.max(margin, Math.min(left, vw - popRect.width - margin));
-
-  const spaceAbove = rect.top - 64;
-  const spaceBelow = vh - rect.bottom;
-  let placeAbove = spaceAbove >= popRect.height + gap || (spaceAbove > spaceBelow && spaceBelow < popRect.height + gap);
-
-  let top = placeAbove
-    ? rect.top - popRect.height - gap
-    : rect.bottom + gap;
-
-  if (top < margin) {
-    top = margin;
-    placeAbove = false;
-  } else if (top + popRect.height > vh - margin) {
-    top = Math.max(margin, vh - popRect.height - margin);
-  }
-
-  const arrowLeft = Math.max(20, Math.min(popRect.width - 20, anchorCenterX - left));
-
-  popover.classList.toggle('word-popover--above', placeAbove);
-  popover.classList.toggle('word-popover--below', !placeAbove);
-  popover.style.left = `${Math.round(left)}px`;
-  popover.style.top = `${Math.round(top)}px`;
-  popover.style.setProperty('--arrow-left', `${Math.round(arrowLeft)}px`);
-}
-
 /* =========================================================================
- * Detailed Slide-Over Word Drawer / Mobile Bottom Sheet (`#word-drawer`)
+ * Expanded In-Place Popover Rendering (4 Tabs)
  * ========================================================================= */
 
-/**
- * Open the detailed word drawer directly for any word (e.g. from Vocabulary or Synonym chip).
- */
-export async function openWordDrawerForWord(rawWord, opts = {}) {
-  const clean = normalizeWord(rawWord);
-  if (!clean) return;
-
-  const seq = ++lookupSeq;
-  const morph = safeAnalyzeForm(rawWord);
-
-  currentContext = {
-    word: String(rawWord).trim(),
-    lemma: morph.lemma || clean,
-    sentence: String(opts.sentence || '').trim(),
-    bookId: opts.bookId || null,
-    bookTitle: opts.bookTitle || '',
-  };
-  currentData = null;
-  sentenceTranslation = opts.sentenceTranslation || null;
-  sentenceLoading = false;
-  isSaved = false;
-  savedVocabId = null;
-  activeTab = opts.initialTab || 'meanings';
-  aiState = { loading: false, data: null, error: null, forWord: '' };
-
-  openWordDrawer();
-
-  try {
-    const [lookupResult, existingVocab] = await Promise.all([
-      lookupWord(rawWord, currentContext.sentence),
-      getVocabByLemma(currentContext.lemma),
-    ]);
-    if (seq !== lookupSeq) return;
-
-    currentData = enrichLookupData(lookupResult, morph, rawWord);
-    currentContext.lemma = currentData.lemma || currentContext.lemma;
-
-    let vocabMatch = existingVocab;
-    if (!vocabMatch && currentContext.lemma !== (morph.lemma || clean)) {
-      vocabMatch = await getVocabByLemma(currentContext.lemma);
-    }
-    if (seq !== lookupSeq) return;
-
-    isSaved = Boolean(vocabMatch);
-    savedVocabId = vocabMatch?.id || null;
-
-    if (drawerOpen) {
-      renderWordDrawer();
-    }
-  } catch (err) {
-    if (seq !== lookupSeq) return;
-    console.error('[Folio] Drawer lookup failed:', err);
-    currentData = enrichLookupData(null, morph, rawWord);
-    if (drawerOpen) renderWordDrawer();
-  }
-}
-
-function openWordDrawer() {
-  const drawer = document.getElementById('word-drawer');
-  const backdrop = document.getElementById('word-drawer-backdrop');
-  if (!drawer || !backdrop) return;
-
-  drawerOpen = true;
-  backdrop.hidden = false;
-  drawer.hidden = false;
-
-  renderWordDrawer();
-
-  // Lazily translate context sentence for the drawer card if missing
-  if (currentContext.sentence && !sentenceTranslation && !sentenceLoading) {
-    const targetSentence = currentContext.sentence;
-    const seq = lookupSeq;
-    sentenceLoading = true;
-    translateText(targetSentence, 'en', 'ru')
-      .then((res) => {
-        if (seq !== lookupSeq) return;
-        sentenceTranslation = res?.translation || null;
-        sentenceLoading = false;
-        if (drawerOpen && activeTab === 'meanings') {
-          const ruEl = document.getElementById('drawer-context-ru');
-          if (ruEl && sentenceTranslation) {
-            ruEl.textContent = sentenceTranslation;
-            ruEl.hidden = false;
-          }
-        }
-      })
-      .catch(() => {
-        sentenceLoading = false;
-      });
-  }
-}
-
-function renderWordDrawer() {
-  const drawer = document.getElementById('word-drawer');
-  if (!drawer) return;
-
-  if (!currentData) {
-    drawer.innerHTML = `
-      <div class="drawer-drag-handle" aria-hidden="true"></div>
-      <div class="word-drawer__header">
-        <div class="word-drawer__title-row">
-          <h2 class="word-drawer__word">${escapeHtml(currentContext.word)}</h2>
-          <button type="button" class="icon-btn" data-drawer-action="close" aria-label="Закрыть">
-            ${iconClose(20)}
-          </button>
-        </div>
-      </div>
-      <div class="word-drawer__body">
-        <div class="shimmer" style="height: 24px; width: 60%;"></div>
-        <div class="shimmer" style="height: 88px; width: 100%;"></div>
-        <div class="shimmer" style="height: 120px; width: 100%;"></div>
-      </div>
-    `;
-    drawer.querySelector('[data-drawer-action="close"]')?.addEventListener('click', closeWordDrawer);
-    return;
-  }
-
-  const data = currentData;
+function renderExpandedPopover(popover) {
+  const data = activeWordData || {};
   const wordDisplay = currentContext.word;
   const lemma = data.lemma || currentContext.lemma;
   const showLemmaArrow = lemma && lemma.toLowerCase() !== normalizeWord(wordDisplay);
   const ipaUS = data.phonetics?.us || data.phonetic || '';
   const ipaUK = data.phonetics?.uk && data.phonetics.uk !== ipaUS ? data.phonetics.uk : '';
   const ipaText = ipaUS && ipaUK ? `US ${ipaUS} · UK ${ipaUK}` : (ipaUS || ipaUK || '');
+  const quickTr = data.quickTranslation || (quickLoading ? 'Переводим...' : 'Перевод не найден');
 
-  drawer.innerHTML = `
-    <div class="drawer-drag-handle" aria-hidden="true"></div>
-
-    <div class="word-drawer__header">
-      <div class="word-drawer__title-row">
-        <h2 class="word-drawer__word">
-          ${escapeHtml(wordDisplay)}${showLemmaArrow ? ` <span style="font-weight: 400; font-size: 0.68em; color: var(--ink-muted);">→ ${escapeHtml(lemma)}</span>` : ''}
-        </h2>
-        <button type="button" class="icon-btn" data-drawer-action="close" aria-label="Закрыть карточку">
-          ${iconClose(20)}
-        </button>
-      </div>
-
-      <div class="word-drawer__lemma-line">
-        ${data.formNote ? `<span class="form-badge">${escapeHtml(data.formNote)}</span>` : ''}
-        ${ipaText ? `<span class="word-drawer__ipa">${escapeHtml(ipaText)}</span>` : ''}
-      </div>
-
-      <div class="word-drawer__quick-tr">${escapeHtml(data.quickTranslation || 'Перевод не найден')}</div>
-
-      <div class="word-drawer__controls">
-        <div class="accent-pills">
-          <button type="button" class="accent-btn" data-drawer-speak-accent="us" title="Произношение (США)">
-            ${iconSpeaker(14)} <span>US</span>
+  popover.innerHTML = `
+    <div class="word-popover__exp-header">
+      <div class="word-popover__exp-top">
+        <div class="word-popover__exp-title">
+          <span class="word-popover__exp-word">${escapeHtml(wordDisplay)}</span>
+          ${showLemmaArrow ? `<span class="word-popover__exp-lemma">→ ${escapeHtml(lemma)}</span>` : ''}
+        </div>
+        <div class="word-popover__exp-nav">
+          ${!isCenteredMode ? `
+            <button type="button" class="icon-btn icon-btn--sm" data-pop-action="collapse" title="Свернуть карточку" aria-label="Свернуть">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="18 15 12 9 6 15"/>
+              </svg>
+            </button>
+          ` : ''}
+          <button type="button" class="icon-btn icon-btn--sm" data-pop-action="close" title="Закрыть (Esc)" aria-label="Закрыть">
+            ${iconClose(17)}
           </button>
-          <button type="button" class="accent-btn" data-drawer-speak-accent="uk" title="Произношение (Великобритания)">
-            ${iconSpeaker(14)} <span>UK</span>
+        </div>
+      </div>
+
+      ${(data.formNote || ipaText) ? `
+        <div class="word-popover__exp-meta">
+          ${data.formNote ? `<span class="form-badge">${escapeHtml(data.formNote)}</span>` : ''}
+          ${ipaText ? `<span class="word-popover__ipa">${escapeHtml(ipaText)}</span>` : ''}
+        </div>
+      ` : ''}
+
+      <div class="word-popover__exp-tr">${escapeHtml(quickTr)}</div>
+
+      <div class="word-popover__exp-controls">
+        <div class="accent-pills">
+          <button type="button" class="accent-btn" data-pop-speak-accent="us" title="Произношение (США)">
+            ${iconSpeaker(13)} <span>US</span>
+          </button>
+          <button type="button" class="accent-btn" data-pop-speak-accent="uk" title="Произношение (Великобритания)">
+            ${iconSpeaker(13)} <span>UK</span>
           </button>
         </div>
 
-        <button type="button" class="drawer-save-btn ${isSaved ? 'is-saved' : ''}" data-drawer-action="save">
+        <button type="button" class="drawer-save-btn ${isSaved ? 'is-saved' : ''}" data-pop-action="save">
           ${iconStar(14, isSaved)}
           <span>${isSaved ? 'В словаре' : 'В словарь'}</span>
         </button>
@@ -551,19 +606,45 @@ function renderWordDrawer() {
     </div>
 
     <div class="drawer-tabs" role="tablist">
-      <button type="button" class="drawer-tab ${activeTab === 'meanings' ? 'is-active' : ''}" data-drawer-tab="meanings" role="tab">Значения</button>
-      <button type="button" class="drawer-tab ${activeTab === 'grammar' ? 'is-active' : ''}" data-drawer-tab="grammar" role="tab">Грамматика и времена</button>
-      <button type="button" class="drawer-tab ${activeTab === 'phrasal' ? 'is-active' : ''}" data-drawer-tab="phrasal" role="tab">Фразовые</button>
-      <button type="button" class="drawer-tab ${activeTab === 'ai' ? 'is-active' : ''}" data-drawer-tab="ai" role="tab">AI-контекст</button>
+      <button type="button" class="drawer-tab ${activeTab === 'meanings' ? 'is-active' : ''}" data-pop-tab="meanings" role="tab">Значения</button>
+      <button type="button" class="drawer-tab ${activeTab === 'grammar' ? 'is-active' : ''}" data-pop-tab="grammar" role="tab">Грамматика</button>
+      <button type="button" class="drawer-tab ${activeTab === 'phrasal' ? 'is-active' : ''}" data-pop-tab="phrasal" role="tab">Фразовые</button>
+      <button type="button" class="drawer-tab ${activeTab === 'ai' ? 'is-active' : ''}" data-pop-tab="ai" role="tab">AI-контекст</button>
     </div>
 
-    <div class="word-drawer__body" id="word-drawer-body">
+    <div class="word-popover__exp-body" id="word-popover-exp-body">
       ${renderActiveTabHTML(data)}
     </div>
   `;
 
-  bindDrawerEvents(drawer);
+  bindPopoverEvents(popover);
 }
+
+function updateExpandedBodyOnly() {
+  const body = document.getElementById('word-popover-exp-body');
+  if (body && activeWordData) {
+    body.innerHTML = renderActiveTabHTML(activeWordData);
+  }
+}
+
+function syncSavedButtonsInPopover(popover) {
+  if (!popover || popover.hidden) return;
+  const popStar = popover.querySelector('.pop-icon-btn[data-pop-action="save"]');
+  if (popStar) {
+    popStar.classList.toggle('is-saved', isSaved);
+    popStar.title = isSaved ? 'Удалить из словаря' : 'Сохранить в словарь';
+    popStar.innerHTML = iconStar(16, isSaved);
+  }
+  const expSave = popover.querySelector('.drawer-save-btn[data-pop-action="save"]');
+  if (expSave) {
+    expSave.classList.toggle('is-saved', isSaved);
+    expSave.innerHTML = `${iconStar(14, isSaved)}<span>${isSaved ? 'В словаре' : 'В словарь'}</span>`;
+  }
+}
+
+/* =========================================================================
+ * Expanded Tabs Content
+ * ========================================================================= */
 
 function renderActiveTabHTML(data) {
   if (activeTab === 'grammar') return renderGrammarTabHTML(data);
@@ -571,8 +652,6 @@ function renderActiveTabHTML(data) {
   if (activeTab === 'ai') return renderAiTabHTML();
   return renderMeaningsTabHTML(data);
 }
-
-/* --- Tab 1: Meanings & Examples --- */
 
 function renderMeaningsTabHTML(data) {
   const parts = [];
@@ -592,8 +671,22 @@ function renderMeaningsTabHTML(data) {
     `);
   }
 
-  const renderedExampleEns = new Set();
   const meanings = Array.isArray(data.meanings) ? data.meanings : [];
+  const renderedExampleEns = new Set();
+
+  if (!activeDetailsLoaded && meanings.length === 0) {
+    parts.push(`
+      <section class="drawer-section">
+        <h3 class="drawer-section__title">Загружаем значения и примеры...</h3>
+        <div class="meaning-group">
+          <div class="shimmer" style="height: 16px; width: 45%;"></div>
+          <div class="shimmer" style="height: 14px; width: 92%;"></div>
+          <div class="shimmer" style="height: 44px; width: 100%;"></div>
+        </div>
+      </section>
+    `);
+    return parts.join('');
+  }
 
   if (meanings.length > 0) {
     parts.push(`
@@ -646,7 +739,6 @@ function renderMeaningsTabHTML(data) {
     `);
   }
 
-  // Extra examples not already shown inside definitions
   const extraExamples = (Array.isArray(data.examples) ? data.examples : []).filter(
     (ex) => ex?.en && !renderedExampleEns.has(ex.en.trim().toLowerCase())
   );
@@ -676,8 +768,6 @@ function renderExampleCardHTML(en, ru) {
     </div>
   `;
 }
-
-/* --- Tab 2: Grammar & 12+4 Tenses --- */
 
 function renderGrammarTabHTML(data) {
   const parts = [];
@@ -862,8 +952,6 @@ function renderConjugationCard(title, rows) {
   `;
 }
 
-/* --- Tab 3: Phrasal Verbs & Synonyms/Antonyms --- */
-
 function renderPhrasalAndSynonymsTabHTML(data) {
   const parts = [];
   const phrasals = Array.isArray(data.phrasalVerbs) ? data.phrasalVerbs : [];
@@ -929,8 +1017,6 @@ function renderPhrasalAndSynonymsTabHTML(data) {
   return parts.join('');
 }
 
-/* --- Tab 4: Optional AI Context --- */
-
 function renderAiTabHTML() {
   const settings = getSettings();
   const hasAi = settings.aiProvider && settings.aiProvider !== 'none' && Boolean(settings.aiApiKey);
@@ -940,9 +1026,9 @@ function renderAiTabHTML() {
       <div class="ai-empty-card">
         <div class="ai-empty-card__title">AI-разбор в контексте предложения</div>
         <p class="ai-empty-card__text">
-          Подключите собственный API-ключ Google Gemini или OpenAI, чтобы получать тонкие смысловые оттенки, разбор роли слова именно в этом предложении книги и дополнительные примеры. Это полностью опционально.
+          Подключите собственный API-ключ Google Gemini или OpenAI, чтобы получать точный оттенок смысла именно в этом предложении книги и дополнительные примеры.
         </p>
-        <button type="button" class="btn btn--primary btn--sm" data-drawer-action="open-settings">
+        <button type="button" class="btn btn--primary btn--sm" data-pop-action="open-settings">
           Указать API-ключ в настройках
         </button>
       </div>
@@ -964,7 +1050,7 @@ function renderAiTabHTML() {
       <div class="ai-empty-card">
         <div class="ai-empty-card__title">Не удалось получить AI-разбор</div>
         <p class="ai-empty-card__text">${escapeHtml(aiState.error)}</p>
-        <button type="button" class="btn btn--secondary btn--sm" data-drawer-action="run-ai">Повторить</button>
+        <button type="button" class="btn btn--secondary btn--sm" data-pop-action="run-ai">Повторить</button>
       </div>
     `;
   }
@@ -976,7 +1062,7 @@ function renderAiTabHTML() {
         <p class="ai-empty-card__text">
           Разобрать точное значение и грамматическую роль слова «${escapeHtml(currentContext.word)}» в текущем предложении книги.
         </p>
-        <button type="button" class="btn btn--primary btn--sm" data-drawer-action="run-ai">
+        <button type="button" class="btn btn--primary btn--sm" data-pop-action="run-ai">
           Объяснить в контексте
         </button>
       </div>
@@ -1023,7 +1109,7 @@ async function runAiExplanation() {
   const seq = lookupSeq;
 
   aiState = { loading: true, data: null, error: null, forWord: word };
-  updateDrawerBodyOnly();
+  updateExpandedBodyOnly();
 
   try {
     const res = await explainWordWithAI(word, sentence, settings);
@@ -1038,36 +1124,28 @@ async function runAiExplanation() {
       forWord: word,
     };
   }
-  if (drawerOpen && activeTab === 'ai') {
-    updateDrawerBodyOnly();
+  if (activeState === 'expanded' && activeTab === 'ai') {
+    updateExpandedBodyOnly();
   }
 }
 
-function updateDrawerBodyOnly() {
-  const body = document.getElementById('word-drawer-body');
-  if (body && currentData) {
-    body.innerHTML = renderActiveTabHTML(currentData);
-  }
-}
+/* =========================================================================
+ * Unified Popover Event Delegation
+ * ========================================================================= */
 
-function bindDrawerEvents(drawer) {
-  drawer.onclick = async (e) => {
-    const closeBtn = e.target.closest('[data-drawer-action="close"]');
-    if (closeBtn) {
-      closeWordDrawer();
-      return;
-    }
+function bindPopoverEvents(popover) {
+  popover.onclick = async (e) => {
+    e.stopPropagation();
 
-    const tabBtn = e.target.closest('[data-drawer-tab]');
+    const tabBtn = e.target.closest('[data-pop-tab]');
     if (tabBtn) {
-      const nextTab = tabBtn.dataset.drawerTab;
+      const nextTab = tabBtn.dataset.popTab;
       if (nextTab && nextTab !== activeTab) {
         activeTab = nextTab;
-        drawer.querySelectorAll('[data-drawer-tab]').forEach((b) =>
-          b.classList.toggle('is-active', b.dataset.drawerTab === activeTab)
+        popover.querySelectorAll('[data-pop-tab]').forEach((b) =>
+          b.classList.toggle('is-active', b.dataset.popTab === activeTab)
         );
-        updateDrawerBodyOnly();
-        // Auto-trigger AI explanation if key is configured and not yet fetched
+        updateExpandedBodyOnly();
         if (activeTab === 'ai') {
           const s = getSettings();
           if (s.aiProvider !== 'none' && s.aiApiKey && aiState.forWord !== currentContext.word && !aiState.loading) {
@@ -1078,15 +1156,16 @@ function bindDrawerEvents(drawer) {
       return;
     }
 
-    const accentBtn = e.target.closest('[data-drawer-speak-accent]');
+    const accentBtn = e.target.closest('[data-pop-speak-accent]');
     if (accentBtn) {
-      const accent = accentBtn.dataset.drawerSpeakAccent;
+      const accent = accentBtn.dataset.popSpeakAccent;
       const accentAudio =
-        currentData?.audioUrls?.[accent] ||
-        (accent === getSettings().accent ? currentData?.audioUrl || null : null);
+        activeWordData?.audioUrls?.[accent] ||
+        (accent === getSettings().accent ? activeWordData?.audioUrl || null : null);
       speakWord(currentContext.word, {
         accent,
         audioUrl: accentAudio,
+        preferNativeAudio: true,
       });
       return;
     }
@@ -1098,38 +1177,176 @@ function bindDrawerEvents(drawer) {
       return;
     }
 
-    const saveBtn = e.target.closest('[data-drawer-action="save"]');
-    if (saveBtn) {
-      await toggleSaveCurrentWord();
-      saveBtn.classList.toggle('is-saved', isSaved);
-      saveBtn.innerHTML = `${iconStar(14, isSaved)}<span>${isSaved ? 'В словаре' : 'В словарь'}</span>`;
-      return;
-    }
-
     const lookupChip = e.target.closest('[data-lookup-word]');
     if (lookupChip) {
       const nextWord = lookupChip.dataset.lookupWord;
       if (nextWord) {
-        openWordDrawerForWord(nextWord, {
+        openWordDrawer(nextWord, {
           bookId: currentContext.bookId,
           bookTitle: currentContext.bookTitle,
           initialTab: 'meanings',
+          keepAnchor: !isCenteredMode,
         });
       }
       return;
     }
 
-    const settingsBtn = e.target.closest('[data-drawer-action="open-settings"]');
-    if (settingsBtn) {
-      uiCallbacks.onOpenSettings();
+    const actionEl = e.target.closest('[data-pop-action]');
+    if (!actionEl) return;
+
+    const action = actionEl.dataset.popAction;
+
+    if (action === 'close') {
+      closeWordPopover();
       return;
     }
 
-    const runAiBtn = e.target.closest('[data-drawer-action="run-ai"]');
-    if (runAiBtn) {
+    if (action === 'collapse') {
+      collapseCurrentPopover();
+      return;
+    }
+
+    if (action === 'expand') {
+      expandCurrentPopover();
+      return;
+    }
+
+    if (action === 'speak') {
+      speakWord(currentContext.word, {
+        audioUrl: activeWordData?.audioUrl || null,
+        preferNativeAudio: Boolean(activeWordData?.audioUrl),
+      });
+      return;
+    }
+
+    if (action === 'speak-sentence') {
+      if (currentContext.sentence) speakSentence(currentContext.sentence);
+      return;
+    }
+
+    if (action === 'save') {
+      await toggleSaveCurrentWord();
+      syncSavedButtonsInPopover(popover);
+      return;
+    }
+
+    if (action === 'translate-sentence') {
+      if (sentenceTranslation) {
+        sentenceTranslation = null;
+        renderCompactPopover(popover);
+        if (activeAnchorEl) positionPopover(popover, activeAnchorEl, false);
+        return;
+      }
+      if (sentenceLoading || !currentContext.sentence) return;
+      sentenceLoading = true;
+      renderCompactPopover(popover);
+      if (activeAnchorEl) positionPopover(popover, activeAnchorEl, false);
+
+      const seq = lookupSeq;
+      try {
+        const res = await translateText(currentContext.sentence, 'en', 'ru');
+        if (seq !== lookupSeq) return;
+        sentenceTranslation = res?.translation || 'Перевод недоступен';
+      } catch {
+        if (seq !== lookupSeq) return;
+        sentenceTranslation = 'Не удалось перевести предложение';
+      } finally {
+        sentenceLoading = false;
+        if (activeState === 'compact' && !popover.hidden) {
+          renderCompactPopover(popover);
+          if (activeAnchorEl) positionPopover(popover, activeAnchorEl, false);
+        }
+      }
+      return;
+    }
+
+    if (action === 'open-settings') {
+      uiCallbacks.onOpenSettings('advanced');
+      return;
+    }
+
+    if (action === 'run-ai') {
       runAiExplanation();
     }
   };
+}
+
+/* =========================================================================
+ * Smart Viewport Positioning (Compact & Expanded, Dock-Aware)
+ * ========================================================================= */
+
+function positionPopover(popover, anchorEl, expanded = false) {
+  if (isCenteredMode) {
+    popover.style.left = '';
+    popover.style.top = '';
+    return;
+  }
+
+  // On narrow mobile screens, expanded popover docks cleanly via CSS above bottom dock
+  if (expanded && window.innerWidth <= 600) {
+    popover.style.left = '';
+    popover.style.top = '';
+    popover.classList.remove('word-popover--above', 'word-popover--below');
+    return;
+  }
+
+  const margin = 12;
+  const gap = expanded ? 8 : 10;
+  const isReading = document.body.classList.contains('is-reading');
+  const isFocus = document.body.classList.contains('is-focus');
+  const dockH = isReading && !isFocus ? (window.innerWidth <= 640 ? 58 : 62) : 0;
+  const topBound = isReading ? margin : 68;
+  const bottomBound = window.innerHeight - dockH - margin;
+  const vw = window.innerWidth;
+
+  const rect = anchorEl.getBoundingClientRect();
+  const popRect = popover.getBoundingClientRect();
+
+  const anchorCenterX = rect.left + rect.width / 2;
+  let left = anchorCenterX - popRect.width / 2;
+  left = Math.max(margin, Math.min(left, vw - popRect.width - margin));
+
+  const spaceAbove = rect.top - topBound;
+  const spaceBelow = bottomBound - rect.bottom;
+
+  let placeAbove;
+  let top;
+
+  if (expanded) {
+    // Prefer below or above when it fits; otherwise place beside or clamp cleanly inside viewport
+    if (spaceBelow >= popRect.height + gap) {
+      placeAbove = false;
+      top = rect.bottom + gap;
+    } else if (spaceAbove >= popRect.height + gap) {
+      placeAbove = true;
+      top = rect.top - popRect.height - gap;
+    } else if (vw - rect.right - margin >= popRect.width + 12) {
+      placeAbove = false;
+      left = Math.min(vw - popRect.width - margin, rect.right + 12);
+      top = Math.max(topBound, Math.min(rect.top - 24, bottomBound - popRect.height));
+    } else if (rect.left - margin >= popRect.width + 12) {
+      placeAbove = false;
+      left = Math.max(margin, rect.left - popRect.width - 12);
+      top = Math.max(topBound, Math.min(rect.top - 24, bottomBound - popRect.height));
+    } else {
+      placeAbove = spaceAbove > spaceBelow;
+      top = placeAbove
+        ? Math.max(topBound, rect.top - popRect.height - gap)
+        : Math.min(bottomBound - popRect.height, rect.bottom + gap);
+    }
+  } else {
+    placeAbove = spaceAbove >= popRect.height + gap || (spaceAbove > spaceBelow && spaceBelow < popRect.height + gap);
+    top = placeAbove ? rect.top - popRect.height - gap : rect.bottom + gap;
+  }
+
+  top = Math.max(topBound, Math.min(top, Math.max(topBound, bottomBound - popRect.height)));
+  const arrowLeft = Math.max(20, Math.min(popRect.width - 20, anchorCenterX - left));
+
+  popover.classList.toggle('word-popover--above', placeAbove);
+  popover.classList.toggle('word-popover--below', !placeAbove);
+  popover.style.left = `${Math.round(left)}px`;
+  popover.style.top = `${Math.round(top)}px`;
+  popover.style.setProperty('--arrow-left', `${Math.round(arrowLeft)}px`);
 }
 
 /* =========================================================================
@@ -1137,7 +1354,7 @@ function bindDrawerEvents(drawer) {
  * ========================================================================= */
 
 async function toggleSaveCurrentWord() {
-  if (!currentData) return;
+  if (!activeWordData) return;
 
   if (isSaved && savedVocabId) {
     try {
@@ -1152,9 +1369,9 @@ async function toggleSaveCurrentWord() {
   }
 
   try {
-    const lemma = currentData.lemma || currentContext.lemma || normalizeWord(currentContext.word);
+    const lemma = activeWordData.lemma || currentContext.lemma || normalizeWord(currentContext.word);
     const forms = [normalizeWord(currentContext.word), lemma];
-    const vg = currentData.grammar?.verb;
+    const vg = activeWordData.grammar?.verb;
     if (vg) {
       for (const f of [vg.base, vg.past, vg.participle, vg.gerund, vg.thirdPerson]) {
         if (f) {
@@ -1169,16 +1386,16 @@ async function toggleSaveCurrentWord() {
       word: currentContext.word,
       lemma,
       forms,
-      translation: currentData.quickTranslation || '',
-      phonetic: currentData.phonetic || currentData.phonetics?.us || '',
-      audioUrl: currentData.audioUrl || null,
-      partOfSpeech: currentData.partOfSpeechPrimary || currentData.meanings?.[0]?.partOfSpeech || '',
-      formNote: currentData.formNote || '',
+      translation: activeWordData.quickTranslation || '',
+      phonetic: activeWordData.phonetic || activeWordData.phonetics?.us || '',
+      audioUrl: activeWordData.audioUrl || null,
+      partOfSpeech: activeWordData.partOfSpeechPrimary || activeWordData.meanings?.[0]?.partOfSpeech || '',
+      formNote: activeWordData.formNote || '',
       contextSentence: currentContext.sentence || '',
       contextTranslation: sentenceTranslation || '',
       bookId: currentContext.bookId,
       bookTitle: currentContext.bookTitle,
-      examples: (currentData.examples || []).slice(0, 3),
+      examples: (activeWordData.examples || []).slice(0, 3),
     });
 
     isSaved = true;
@@ -1191,8 +1408,16 @@ async function toggleSaveCurrentWord() {
 }
 
 /* =========================================================================
- * Linguistic Normalization Helpers (defensive against backend/client shapes)
+ * Linguistic Normalization Helpers
  * ========================================================================= */
+
+function safeQuickWordSync(rawWord) {
+  try {
+    return getQuickWordSync(rawWord);
+  } catch {
+    return null;
+  }
+}
 
 function safeAnalyzeForm(rawWord) {
   try {

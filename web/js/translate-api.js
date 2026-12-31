@@ -1,5 +1,6 @@
 /**
- * Folio — Dictionary Lookup, Sentence/Paragraph Translation & Optional AI Contextual Explain
+ * Folio — Instant 0ms Quick Dictionary, Chapter Prewarmer, Full Dictionary Lookup,
+ * Sentence/Paragraph Translation & Optional AI Contextual Explain.
  * Works seamlessly both with local FastAPI backend and in autonomous static PWA mode.
  */
 
@@ -16,7 +17,7 @@ import {
 } from './morphology.js';
 
 // ---------------------------------------------------------------------------
-// Constants & Helpers
+// Constants & In-Memory RAM Caches (0ms synchronous access)
 // ---------------------------------------------------------------------------
 
 const POS_RU_MAP = {
@@ -40,7 +41,23 @@ const POS_RU_MAP = {
   phrase: 'выражение',
 };
 
+// 1. Preloaded offline quick dictionary (web/data/quick-dict.json -> ~8,500 words in RAM)
+const quickDictMap = new Map();
+let quickDictPromise = null;
+let quickDictLoaded = false;
+
+// 2. Per-chapter / ad-hoc quick translations in RAM (word -> Russian gloss)
+const chapterQuickCache = new Map();
+
+// 3. Full enriched dictionary lookup objects in RAM (clean word -> enriched object)
+const fullLookupCache = new Map();
+
+// 4. In-flight request deduplication maps
 const inflightLookups = new Map();
+const inflightQuick = new Map();
+
+// 5. Chapter prewarmer cancellation controller
+let chapterPrewarmController = null;
 
 function apiUrl(path) {
   const base = String(getApiBase() || '').replace(/\/+$/, '');
@@ -75,6 +92,15 @@ function fastHash(str) {
 
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 6000) {
   const controller = new AbortController();
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...options, signal: controller.signal });
@@ -87,6 +113,9 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 6000) {
     return await res.json();
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -105,11 +134,38 @@ function dedupeStrings(arr, limit = 12) {
   return out;
 }
 
+function hasCyrillic(str) {
+  return /[а-яА-ЯёЁ]/.test(String(str || ''));
+}
+
+function lookupRamQuickTranslation(analysis) {
+  const clean = analysis.clean;
+  const lemma = analysis.lemma;
+
+  if (clean && chapterQuickCache.has(clean)) return chapterQuickCache.get(clean);
+  if (clean && quickDictMap.has(clean)) return quickDictMap.get(clean);
+  if (lemma && lemma !== clean && chapterQuickCache.has(lemma)) return chapterQuickCache.get(lemma);
+  if (lemma && lemma !== clean && quickDictMap.has(lemma)) return quickDictMap.get(lemma);
+
+  for (const cand of analysis.candidateLemmas || []) {
+    if (cand && chapterQuickCache.has(cand)) return chapterQuickCache.get(cand);
+    if (cand && quickDictMap.has(cand)) return quickDictMap.get(cand);
+  }
+
+  if (lemma && Object.prototype.hasOwnProperty.call(IRREGULAR_VERBS, lemma) && IRREGULAR_VERBS[lemma].ru) {
+    return IRREGULAR_VERBS[lemma].ru;
+  }
+  if (clean && Object.prototype.hasOwnProperty.call(IRREGULAR_VERBS, clean) && IRREGULAR_VERBS[clean].ru) {
+    return IRREGULAR_VERBS[clean].ru;
+  }
+  return '';
+}
+
 // ---------------------------------------------------------------------------
 // Direct Browser Translation Providers (Google Translate gtx -> MyMemory)
 // ---------------------------------------------------------------------------
 
-async function googleTranslateSingle(text, from = 'en', to = 'ru', withDict = false) {
+async function googleTranslateSingle(text, from = 'en', to = 'ru', withDict = false, signal = undefined) {
   const params = new URLSearchParams({
     client: 'gtx',
     sl: from,
@@ -122,7 +178,7 @@ async function googleTranslateSingle(text, from = 'en', to = 'ru', withDict = fa
     params.append('dt', 'rm');
   }
   const url = `https://translate.googleapis.com/translate_a/single?${params.toString()}`;
-  const data = await fetchJsonWithTimeout(url, {}, 5500);
+  const data = await fetchJsonWithTimeout(url, { signal }, 5500);
   if (!Array.isArray(data)) return null;
 
   const segments = Array.isArray(data[0]) ? data[0] : [];
@@ -131,7 +187,7 @@ async function googleTranslateSingle(text, from = 'en', to = 'ru', withDict = fa
     .join('')
     .trim();
 
-  // Bilingual dictionary array (data[1]): [[pos, [ru1, ru2...], [[ru, [enBack...], ...], ...]], ...]
+  // Bilingual dictionary array (data[1]): [[pos, [ru1, ru2...], ...], ...]
   const dictEntries = [];
   if (withDict && Array.isArray(data[1])) {
     for (const block of data[1]) {
@@ -151,10 +207,10 @@ async function googleTranslateSingle(text, from = 'en', to = 'ru', withDict = fa
   return { translation, dictEntries, source: 'google-gtx' };
 }
 
-async function myMemoryTranslate(text, from = 'en', to = 'ru') {
+async function myMemoryTranslate(text, from = 'en', to = 'ru', signal = undefined) {
   const clipped = String(text || '').slice(0, 480);
   const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clipped)}&langpair=${encodeURIComponent(`${from}|${to}`)}`;
-  const data = await fetchJsonWithTimeout(url, {}, 6000);
+  const data = await fetchJsonWithTimeout(url, { signal }, 6000);
   const translated = String(data?.responseData?.translatedText || '').trim();
   if (!translated || translated.toUpperCase().includes('MYMEMORY WARNING')) {
     return null;
@@ -170,15 +226,16 @@ async function myMemoryTranslate(text, from = 'en', to = 'ru') {
   return { translation: translated, alternatives: matches, dictEntries: [], source: 'mymemory' };
 }
 
-async function directTranslateChunk(text, from = 'en', to = 'ru', withDict = false) {
+async function directTranslateChunk(text, from = 'en', to = 'ru', withDict = false, signal = undefined) {
   try {
-    const g = await googleTranslateSingle(text, from, to, withDict);
+    const g = await googleTranslateSingle(text, from, to, withDict, signal);
     if (g && g.translation) return g;
   } catch {
+    if (signal?.aborted) return null;
     // Fall through to MyMemory
   }
   try {
-    const m = await myMemoryTranslate(text, from, to);
+    const m = await myMemoryTranslate(text, from, to, signal);
     if (m && m.translation) return m;
   } catch {
     // Offline or blocked
@@ -199,7 +256,6 @@ function splitIntoChunks(text, maxLen = 1500) {
     if (p.length <= maxLen) {
       current = current ? `${current}\n${p}` : p;
     } else {
-      // Split long paragraph by sentences
       const sentences = p.match(/[^.!?]+[.!?]*\s*/g) || [p];
       for (const s of sentences) {
         if (current && current.length + s.length > maxLen) {
@@ -370,7 +426,6 @@ async function fetchDictionaryWithFallback(analysis) {
   }
   if (analysis.clean && !queue.includes(analysis.clean)) queue.push(analysis.clean);
 
-  // Try up to 3 candidates (usually 1 or 2)
   for (const candidate of queue.slice(0, 3)) {
     if (tried.has(candidate)) continue;
     tried.add(candidate);
@@ -378,7 +433,6 @@ async function fetchDictionaryWithFallback(analysis) {
       const res = await fetchFreeDictionary(candidate);
       if (res && res.meanings.length > 0) return res;
     } catch (err) {
-      // On 404 try next candidate; on network error abort early
       if (err && err.status !== 404) break;
     }
   }
@@ -386,7 +440,7 @@ async function fetchDictionaryWithFallback(analysis) {
 }
 
 // ---------------------------------------------------------------------------
-// Morphology Enrichment (shared by Backend & Autonomous paths)
+// Morphology Enrichment (shared by Instant, Backend & Autonomous paths)
 // ---------------------------------------------------------------------------
 
 function resolveGrammarTargets(analysis, meanings) {
@@ -397,7 +451,6 @@ function resolveGrammarTargets(analysis, meanings) {
   const hasNounMeaning = posList.includes('noun') || analysis.posHint === 'noun';
   const hasAdjMeaning = posList.includes('adjective') || analysis.posHint === 'adjective';
 
-  // Pick the most appropriate base for each POS (e.g., for 'rose': noun='rose', verb='rise'; for 'leaves': noun='leaf', verb='leave')
   let verbBase = null;
   if (hasVerbMeaning) {
     if (analysis.posHint === 'verb') {
@@ -407,7 +460,6 @@ function resolveGrammarTargets(analysis, meanings) {
       verbBase = irregCand || analysis.lemma;
     }
   } else {
-    // Even if dictionary missed verb tag, check if an alt candidate is an irregular verb noted in formNote
     const altIrreg = candidates.find((c) => Object.prototype.hasOwnProperty.call(IRREGULAR_VERBS, c));
     if (altIrreg && analysis.isIrregular && (analysis.formNote || '').includes('глагол')) {
       verbBase = altIrreg;
@@ -446,7 +498,6 @@ function enrichLookupResult(rawData, analysis, contextSentence = '') {
   const adjGrammar = adjBase ? buildAdjectiveGrammar(adjBase) : null;
   const phrasalVerbs = verbBase ? getPhrasalVerbs(verbBase) : [];
 
-  // Normalize examples list
   const examples = [];
   const seenEx = new Set();
   for (const ex of rawData?.examples || []) {
@@ -455,7 +506,6 @@ function enrichLookupResult(rawData, analysis, contextSentence = '') {
     seenEx.add(en.toLowerCase());
     examples.push({ en, ru: String(ex?.ru || '').trim() });
   }
-  // Ensure definition examples are also reflected in top-level examples if missing
   for (const m of meanings) {
     for (const d of m.definitions) {
       if (d.exampleEn && !seenEx.has(d.exampleEn.toLowerCase()) && examples.length < 8) {
@@ -465,12 +515,15 @@ function enrichLookupResult(rawData, analysis, contextSentence = '') {
     }
   }
 
-  // Fallback quickTranslation from irregular verb gloss or first meaning translation
   let quickTranslation = String(rawData?.quickTranslation || '').trim();
   if (!quickTranslation) {
     const firstTr = meanings.find((m) => m.translations.length > 0)?.translations[0];
     if (firstTr) quickTranslation = firstTr;
-    else if (verbGrammar?.ruGloss) quickTranslation = verbGrammar.ruGloss;
+    else {
+      const ramFallback = lookupRamQuickTranslation(analysis);
+      if (ramFallback) quickTranslation = ramFallback;
+      else if (verbGrammar?.ruGloss) quickTranslation = verbGrammar.ruGloss;
+    }
   }
 
   const partOfSpeechPrimary =
@@ -520,8 +573,311 @@ function enrichLookupResult(rawData, analysis, contextSentence = '') {
       adjective: adjGrammar,
     },
     contextSentence: contextSentence || '',
+    detailsLoaded: rawData?.detailsLoaded !== undefined ? Boolean(rawData.detailsLoaded) : true,
+    isInstant: Boolean(rawData?.isInstant),
     source: rawData?.source || 'client',
   };
+}
+
+// ---------------------------------------------------------------------------
+// 0. Instant 0ms Quick Dictionary & Background Chapter Prewarmer
+// ---------------------------------------------------------------------------
+
+/**
+ * Eagerly load web/data/quick-dict.json once into RAM Map at app startup.
+ * Safe, non-blocking singleton promise; never throws.
+ */
+export function preloadQuickDict() {
+  if (quickDictPromise) return quickDictPromise;
+
+  quickDictPromise = (async () => {
+    if (quickDictLoaded && quickDictMap.size > 0) return quickDictMap.size;
+    try {
+      const dictUrl = new URL('../data/quick-dict.json', import.meta.url).href;
+      const res = await fetch(dictUrl, { cache: 'default' });
+      if (!res.ok) return 0;
+      const data = await res.json();
+      if (data && typeof data === 'object') {
+        for (const [key, val] of Object.entries(data)) {
+          if (typeof val === 'string' && val.trim()) {
+            quickDictMap.set(key.toLowerCase(), val.trim());
+          }
+        }
+        quickDictLoaded = true;
+      }
+      return quickDictMap.size;
+    } catch {
+      return 0;
+    }
+  })();
+
+  return quickDictPromise;
+}
+
+/**
+ * 100% SYNCHRONOUS (<2ms) word lookup from RAM caches + offline quick-dict + morphology.js.
+ * Returns null ONLY if no Russian translation exists in any RAM cache yet.
+ */
+export function getQuickWordSync(rawWord) {
+  const analysis = analyzeWordForm(rawWord);
+  if (!analysis.clean) return null;
+
+  // 1. Already fully loaded in RAM? Return full object immediately!
+  if (fullLookupCache.has(analysis.clean)) {
+    const full = fullLookupCache.get(analysis.clean);
+    return {
+      ...full,
+      original: analysis.original,
+      isInstant: true,
+      detailsLoaded: true,
+    };
+  }
+
+  // 2. Check RAM quick caches (chapterQuickCache -> quickDictMap -> lemma -> irregular verb gloss)
+  const quickTranslation = lookupRamQuickTranslation(analysis);
+  if (!quickTranslation) {
+    return null;
+  }
+
+  // 3. Synchronously attach offline verb/noun/adj grammar & phrasal verbs
+  const { verbBase, nounBase, adjBase } = resolveGrammarTargets(analysis, []);
+  const verbGrammar = verbBase ? buildVerbGrammar(verbBase) : null;
+  const nounGrammar = nounBase ? buildNounGrammar(nounBase) : null;
+  const adjGrammar = adjBase ? buildAdjectiveGrammar(adjBase) : null;
+  const phrasalVerbs = verbBase ? getPhrasalVerbs(verbBase) : [];
+
+  const partOfSpeechPrimary = analysis.posHint || (verbGrammar ? 'verb' : '');
+  const contextualHint =
+    analysis.formNote || (partOfSpeechPrimary ? posToRu(partOfSpeechPrimary) : '');
+
+  return {
+    original: analysis.original,
+    query: analysis.clean,
+    word: analysis.clean,
+    lemma: analysis.lemma,
+    candidateLemmas: analysis.candidateLemmas,
+    posHint: analysis.posHint,
+    formNote: analysis.formNote || null,
+    isIrregular: Boolean(analysis.isIrregular || verbGrammar?.isIrregular),
+    quickTranslation,
+    contextualHint,
+    partOfSpeechPrimary,
+    partOfSpeechPrimaryRu: partOfSpeechPrimary ? posToRu(partOfSpeechPrimary) : '',
+    phonetic: '',
+    phonetics: { us: '', uk: '' },
+    audioUrl: null,
+    audioUrls: { us: null, uk: null },
+    meanings: [],
+    examples: [],
+    phrasalVerbs,
+    grammar: {
+      verb: verbGrammar,
+      noun: nounGrammar,
+      adjective: adjGrammar,
+    },
+    isInstant: true,
+    detailsLoaded: false,
+    source: 'quick-dict',
+  };
+}
+
+/**
+ * Ultra-fast single-word translation fallback (~150ms) ONLY when getQuickWordSync returns null.
+ * Translates ONLY the single word (never waits for Free Dictionary or examples).
+ */
+export async function fetchQuickTranslationFast(rawWord) {
+  const analysis = analyzeWordForm(rawWord);
+  if (!analysis.clean) return '';
+
+  const existing = lookupRamQuickTranslation(analysis);
+  if (existing) return existing;
+
+  const key = analysis.clean;
+  if (inflightQuick.has(key)) {
+    return inflightQuick.get(key);
+  }
+
+  const promise = (async () => {
+    let translation = '';
+
+    // 1. Try local FastAPI /api/translate if online
+    if (isBackendOnline()) {
+      try {
+        const data = await fetchJsonWithTimeout(
+          apiUrl('/api/translate'),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: analysis.clean, from: 'en', to: 'ru' }),
+          },
+          2500
+        );
+        if (data && typeof data.translation === 'string' && data.translation.trim()) {
+          translation = data.translation.trim();
+        }
+      } catch {
+        // Fall through to direct Google Translate
+      }
+    }
+
+    // 2. Direct single-word Google gtx -> MyMemory
+    if (!translation) {
+      const res = await directTranslateChunk(analysis.clean, 'en', 'ru', false);
+      if (res?.translation) {
+        translation = res.translation.trim();
+      }
+    }
+
+    // 3. If untranslated ASCII echo and lemma differs, try lemma
+    if (
+      (!translation || (!hasCyrillic(translation) && normalizeWord(translation) === analysis.clean)) &&
+      analysis.lemma &&
+      analysis.lemma !== analysis.clean
+    ) {
+      const lemmaRes = await directTranslateChunk(analysis.lemma, 'en', 'ru', false);
+      if (lemmaRes?.translation) {
+        translation = lemmaRes.translation.trim();
+      }
+    }
+
+    if (translation) {
+      chapterQuickCache.set(analysis.clean, translation);
+    }
+    return translation;
+  })();
+
+  inflightQuick.set(key, promise);
+  try {
+    return await promise;
+  } catch {
+    return '';
+  } finally {
+    inflightQuick.delete(key);
+  }
+}
+
+/**
+ * Silently batch-translate rare words in the currently open chapter that are NOT already in
+ * quickDict / chapterQuickCache, so even uncommon literary words become 0ms instant!
+ */
+export function prewarmChapterWords(chapterText) {
+  if (chapterPrewarmController) {
+    try {
+      chapterPrewarmController.abort();
+    } catch {
+      // Ignore
+    }
+    chapterPrewarmController = null;
+  }
+
+  const rawText = String(chapterText || '');
+  if (!rawText.trim()) return;
+
+  const controller = new AbortController();
+  chapterPrewarmController = controller;
+  const { signal } = controller;
+
+  (async () => {
+    try {
+      // Ensure quick-dict has finished loading so we don't needlessly re-translate common words
+      await preloadQuickDict();
+      if (signal.aborted) return;
+
+      const tokens = rawText.match(/[A-Za-z]+(?:['’][A-Za-z]+)*/g) || [];
+      const rareWords = [];
+      const seen = new Set();
+
+      for (const tok of tokens) {
+        const clean = normalizeWord(tok);
+        if (!clean || clean.length < 3 || seen.has(clean)) continue;
+        // Skip hyphenated or contractions that resolve to common lemmas
+        if (clean.includes("'") || clean.includes('-')) continue;
+        seen.add(clean);
+
+        if (fullLookupCache.has(clean) || chapterQuickCache.has(clean) || quickDictMap.has(clean)) {
+          continue;
+        }
+        const analysis = analyzeWordForm(clean);
+        if (
+          analysis.lemma &&
+          (quickDictMap.has(analysis.lemma) ||
+            chapterQuickCache.has(analysis.lemma) ||
+            Object.prototype.hasOwnProperty.call(IRREGULAR_VERBS, analysis.lemma))
+        ) {
+          continue;
+        }
+
+        rareWords.push(clean);
+        if (rareWords.length >= 200) break;
+      }
+
+      if (rareWords.length === 0 || signal.aborted) return;
+
+      const CHUNK_SIZE = 35;
+      for (let i = 0; i < rareWords.length; i += CHUNK_SIZE) {
+        if (signal.aborted) return;
+        const batch = rareWords.slice(i, i + CHUNK_SIZE);
+        const joined = batch.join('\n');
+
+        let translatedText = '';
+        if (isBackendOnline()) {
+          try {
+            const data = await fetchJsonWithTimeout(
+              apiUrl('/api/translate'),
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text: joined, from: 'en', to: 'ru' }),
+                signal,
+              },
+              6000
+            );
+            if (data && typeof data.translation === 'string') {
+              translatedText = data.translation;
+            }
+          } catch {
+            if (signal.aborted) return;
+          }
+        }
+
+        if (!translatedText) {
+          const res = await directTranslateChunk(joined, 'en', 'ru', false, signal);
+          if (res?.translation) translatedText = res.translation;
+        }
+
+        if (signal.aborted) return;
+
+        if (translatedText) {
+          const lines = translatedText.split(/\r?\n/).map((l) => l.trim());
+          // Strict 1:1 alignment check before populating cache
+          if (lines.length === batch.length) {
+            for (let j = 0; j < batch.length; j++) {
+              const ru = lines[j].replace(/[.。;,]+$/, '').trim();
+              if (ru && hasCyrillic(ru)) {
+                chapterQuickCache.set(batch[j], ru);
+              }
+            }
+          }
+        }
+
+        if (i + CHUNK_SIZE < rareWords.length && !signal.aborted) {
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, 250);
+            signal.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(t);
+                resolve();
+              },
+              { once: true }
+            );
+          });
+        }
+      }
+    } catch {
+      // Background prewarm is strictly best-effort and silent
+    }
+  })();
 }
 
 // ---------------------------------------------------------------------------
@@ -531,21 +887,37 @@ function enrichLookupResult(rawData, analysis, contextSentence = '') {
 export async function lookupWord(rawWord, contextSentence = '') {
   const analysis = analyzeWordForm(rawWord);
   if (!analysis.clean) {
-    return enrichLookupResult({ source: 'empty' }, analysis, contextSentence);
+    return enrichLookupResult({ source: 'empty', detailsLoaded: true }, analysis, contextSentence);
+  }
+
+  // 1a. Check RAM fullLookupCache first (0ms)
+  if (fullLookupCache.has(analysis.clean)) {
+    const cachedRam = fullLookupCache.get(analysis.clean);
+    return {
+      ...cachedRam,
+      original: analysis.original,
+      contextSentence: contextSentence || cachedRam.contextSentence || '',
+      detailsLoaded: true,
+    };
   }
 
   const cacheKey = `word:${analysis.clean}`;
 
-  // 1. Check IndexedDB cache
+  // 1b. Check IndexedDB cache
   try {
     const cached = await getCachedLookup(cacheKey);
     if (cached && (cached.quickTranslation || (cached.meanings && cached.meanings.length > 0))) {
-      // Ensure morphology fields are up-to-date and preserve caller's rawWord & contextSentence
-      return {
+      const hydrated = {
         ...cached,
         original: analysis.original,
         contextSentence: contextSentence || cached.contextSentence || '',
+        detailsLoaded: true,
       };
+      fullLookupCache.set(analysis.clean, hydrated);
+      if (hydrated.quickTranslation) {
+        chapterQuickCache.set(analysis.clean, hydrated.quickTranslation);
+      }
+      return hydrated;
     }
   } catch {
     // Ignore storage read errors
@@ -558,6 +930,7 @@ export async function lookupWord(rawWord, contextSentence = '') {
       ...shared,
       original: analysis.original,
       contextSentence: contextSentence || '',
+      detailsLoaded: true,
     };
   }
 
@@ -572,10 +945,14 @@ export async function lookupWord(rawWord, contextSentence = '') {
         const serverData = await fetchJsonWithTimeout(apiUrl(`/api/lookup?${qs.toString()}`), {}, 6500);
         if (serverData && (serverData.quickTranslation || serverData.meanings?.length)) {
           const enriched = enrichLookupResult(
-            { ...serverData, source: serverData.source || 'server' },
+            { ...serverData, source: serverData.source || 'server', detailsLoaded: true },
             analysis,
             contextSentence
           );
+          fullLookupCache.set(analysis.clean, enriched);
+          if (enriched.quickTranslation) {
+            chapterQuickCache.set(analysis.clean, enriched.quickTranslation);
+          }
           try {
             await setCachedLookup(cacheKey, enriched);
           } catch {
@@ -597,9 +974,8 @@ export async function lookupWord(rawWord, contextSentence = '') {
         : Promise.resolve(null),
     ]);
 
-    // Determine primary Russian translation
+    // Determine primary Russian translation (with quick-dict fallback)
     let quickTranslation = trCleanRes?.translation || trLemmaRes?.translation || '';
-    // Avoid untranslated echo if clean failed to translate (e.g. inflected form echoed in English)
     if (
       quickTranslation &&
       normalizeWord(quickTranslation) === analysis.clean &&
@@ -607,6 +983,10 @@ export async function lookupWord(rawWord, contextSentence = '') {
       normalizeWord(trLemmaRes.translation) !== analysis.lemma
     ) {
       quickTranslation = trLemmaRes.translation;
+    }
+    if (!quickTranslation || (!hasCyrillic(quickTranslation) && normalizeWord(quickTranslation) === analysis.clean)) {
+      const ramGloss = lookupRamQuickTranslation(analysis);
+      if (ramGloss) quickTranslation = ramGloss;
     }
 
     // Merge meanings from Free Dictionary + Google Translate bilingual dictionary
@@ -647,7 +1027,7 @@ export async function lookupWord(rawWord, contextSentence = '') {
     // Collect up to 6 unique dictionary example sentences + up to 4 short English definitions for batch RU translation
     const uniqueExamples = [];
     const exampleSeen = new Set();
-    const exampleRefs = []; // [{ def, idx }]
+    const exampleRefs = [];
     for (const m of meanings) {
       for (const d of m.definitions) {
         if (d.exampleEn) {
@@ -697,7 +1077,7 @@ export async function lookupWord(rawWord, contextSentence = '') {
       defToTranslate[i].ru = translatedBatch[uniqueExamples.length + i] || '';
     }
 
-    const hasRemoteData = Boolean(quickTranslation || dictRes || meanings.length > 0);
+    const hasRemoteData = Boolean(trCleanRes || trLemmaRes || dictRes || meanings.length > 0);
     const enriched = enrichLookupResult(
       {
         phonetic: dictRes?.phonetic || '',
@@ -707,6 +1087,7 @@ export async function lookupWord(rawWord, contextSentence = '') {
         quickTranslation,
         meanings,
         examples,
+        detailsLoaded: true,
         source: hasRemoteData ? 'client' : 'offline-morphology',
       },
       analysis,
@@ -714,6 +1095,10 @@ export async function lookupWord(rawWord, contextSentence = '') {
     );
 
     if (hasRemoteData) {
+      fullLookupCache.set(analysis.clean, enriched);
+      if (enriched.quickTranslation) {
+        chapterQuickCache.set(analysis.clean, enriched.quickTranslation);
+      }
       try {
         await setCachedLookup(cacheKey, enriched);
       } catch {
@@ -984,7 +1369,6 @@ export async function explainWordWithAI(word, sentence = '', settings = getSetti
 
   let result = null;
 
-  // Try backend proxy first if online
   if (isBackendOnline()) {
     try {
       const serverRes = await fetchJsonWithTimeout(
