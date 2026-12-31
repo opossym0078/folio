@@ -127,6 +127,7 @@ export function closeWordPopover() {
   if (popover) {
     popover.hidden = true;
     popover.classList.remove('word-popover--expanded', 'word-popover--centered', 'word-popover--above', 'word-popover--below');
+    popover.style.removeProperty('--exp-width');
     popover.style.left = '';
     popover.style.top = '';
     popover.innerHTML = '';
@@ -472,6 +473,7 @@ function collapseCurrentPopover() {
 
   activeState = 'compact';
   popover.classList.remove('word-popover--expanded', 'word-popover--centered');
+  popover.style.removeProperty('--exp-width');
   renderCompactPopover(popover);
   positionPopover(popover, activeAnchorEl, false);
 }
@@ -575,7 +577,72 @@ function renderPopoverSentenceBlock() {
 }
 
 /* =========================================================================
- * Expanded In-Place Popover Rendering (4 Tabs)
+ * Smart Content-Adaptive Dynamic Width (480px..620px)
+ * ========================================================================= */
+
+function computeExpandedWidth(data, tab = activeTab) {
+  let width = 540;
+
+  if (tab === 'meanings') {
+    const meanings = Array.isArray(data?.meanings) ? data.meanings : [];
+    const examples = Array.isArray(data?.examples) ? data.examples : [];
+    let maxLen = 0;
+    let defCount = 0;
+
+    for (const m of meanings) {
+      for (const d of m.definitions || []) {
+        defCount += 1;
+        maxLen = Math.max(
+          maxLen,
+          String(d.en || '').length,
+          String(d.ru || '').length,
+          String(d.exampleEn || '').length
+        );
+      }
+    }
+    for (const ex of examples) {
+      maxLen = Math.max(maxLen, String(ex?.en || '').length, String(ex?.ru || '').length);
+    }
+
+    if (maxLen > 75) {
+      width = 560;
+    } else if (defCount === 0 && examples.length <= 1 && String(data?.quickTranslation || '').length < 36) {
+      width = 500;
+    } else {
+      width = 540;
+    }
+  } else if (tab === 'grammar') {
+    if (data?.grammar?.verb) {
+      const v = normalizeVerbGrammar(data.grammar.verb);
+      const forms = [v.base, v.past, v.participle, v.gerund, v.thirdPerson]
+        .filter(Boolean)
+        .map((s) => String(s));
+      const maxFormLen = forms.reduce((acc, f) => Math.max(acc, f.length), 0);
+      width = Math.min(620, Math.max(540, 400 + maxFormLen * 16));
+    } else {
+      width = 500;
+    }
+  } else if (tab === 'phrasal') {
+    const phrasals = Array.isArray(data?.phrasalVerbs) ? data.phrasalVerbs : [];
+    const hasRichPhrasal = phrasals.some((pv) => Boolean(pv?.exampleEn));
+    width = hasRichPhrasal ? 560 : 490;
+  } else if (tab === 'ai') {
+    const hasAiResult = Boolean(aiState.data && aiState.forWord === currentContext.word);
+    width = hasAiResult ? 560 : 490;
+  }
+
+  return Math.max(480, Math.min(620, Math.round(width)));
+}
+
+function applyExpandedWidth(popover) {
+  if (!popover || activeState !== 'expanded') return 540;
+  const width = computeExpandedWidth(activeWordData, activeTab);
+  popover.style.setProperty('--exp-width', `${width}px`);
+  return width;
+}
+
+/* =========================================================================
+ * Expanded In-Place Popover Rendering (2-Row Edge-Case-Safe Header + 4 Tabs)
  * ========================================================================= */
 
 function renderExpandedPopover(popover) {
@@ -588,12 +655,28 @@ function renderExpandedPopover(popover) {
   const ipaText = ipaUS && ipaUK ? `US ${ipaUS} · UK ${ipaUK}` : (ipaUS || ipaUK || '');
   const quickTr = data.quickTranslation || (quickLoading ? 'Переводим...' : 'Перевод не найден');
 
+  applyExpandedWidth(popover);
+
   popover.innerHTML = `
     <div class="word-popover__exp-header">
       <div class="word-popover__exp-top">
-        <div class="word-popover__exp-title">
-          <span class="word-popover__exp-word">${escapeHtml(wordDisplay)}</span>
-          ${showLemmaArrow ? `<span class="word-popover__exp-lemma">→ ${escapeHtml(lemma)}</span>` : ''}
+        <div class="word-popover__exp-main">
+          <div class="word-popover__exp-title">
+            <span class="word-popover__exp-word">${escapeHtml(wordDisplay)}</span>
+            ${showLemmaArrow ? `<span class="word-popover__exp-lemma">→ ${escapeHtml(lemma)}</span>` : ''}
+          </div>
+          <div class="word-popover__exp-actions">
+            <button type="button" class="accent-btn" data-pop-speak-accent="us" title="Произношение (США)">
+              ${iconSpeaker(13)} <span>US</span>
+            </button>
+            <button type="button" class="accent-btn" data-pop-speak-accent="uk" title="Произношение (Великобритания)">
+              ${iconSpeaker(13)} <span>UK</span>
+            </button>
+            <button type="button" class="drawer-save-btn ${isSaved ? 'is-saved' : ''}" data-pop-action="save">
+              ${iconStar(14, isSaved)}
+              <span>${isSaved ? 'В словаре' : 'В словарь'}</span>
+            </button>
+          </div>
         </div>
         <div class="word-popover__exp-nav">
           ${!isCenteredMode ? `
@@ -609,29 +692,10 @@ function renderExpandedPopover(popover) {
         </div>
       </div>
 
-      ${(data.formNote || ipaText) ? `
-        <div class="word-popover__exp-meta">
-          ${data.formNote ? `<span class="form-badge">${escapeHtml(data.formNote)}</span>` : ''}
-          ${ipaText ? `<span class="word-popover__ipa">${escapeHtml(ipaText)}</span>` : ''}
-        </div>
-      ` : ''}
-
-      <div class="word-popover__exp-tr">${escapeHtml(quickTr)}</div>
-
-      <div class="word-popover__exp-controls">
-        <div class="accent-pills">
-          <button type="button" class="accent-btn" data-pop-speak-accent="us" title="Произношение (США)">
-            ${iconSpeaker(13)} <span>US</span>
-          </button>
-          <button type="button" class="accent-btn" data-pop-speak-accent="uk" title="Произношение (Великобритания)">
-            ${iconSpeaker(13)} <span>UK</span>
-          </button>
-        </div>
-
-        <button type="button" class="drawer-save-btn ${isSaved ? 'is-saved' : ''}" data-pop-action="save">
-          ${iconStar(14, isSaved)}
-          <span>${isSaved ? 'В словаре' : 'В словарь'}</span>
-        </button>
+      <div class="word-popover__exp-sub">
+        <span class="word-popover__exp-tr">${escapeHtml(quickTr)}</span>
+        ${ipaText ? `<span class="word-popover__exp-ipa">${escapeHtml(ipaText)}</span>` : ''}
+        ${data.formNote ? `<span class="form-badge">${escapeHtml(data.formNote)}</span>` : ''}
       </div>
     </div>
 
@@ -1208,7 +1272,12 @@ async function runAiExplanation() {
     };
   }
   if (activeState === 'expanded' && activeTab === 'ai') {
+    const popover = document.getElementById('word-popover');
+    applyExpandedWidth(popover);
     updateExpandedBodyOnly();
+    if (popover && !isCenteredMode && activeAnchorEl) {
+      positionPopover(popover, activeAnchorEl, true);
+    }
   }
 }
 
@@ -1228,7 +1297,11 @@ function bindPopoverEvents(popover) {
         popover.querySelectorAll('[data-pop-tab]').forEach((b) =>
           b.classList.toggle('is-active', b.dataset.popTab === activeTab)
         );
+        applyExpandedWidth(popover);
         updateExpandedBodyOnly();
+        if (!isCenteredMode && activeAnchorEl) {
+          positionPopover(popover, activeAnchorEl, true);
+        }
         if (activeTab === 'ai') {
           if (hasAiConfigured() && aiState.forWord !== currentContext.word && !aiState.loading) {
             runAiExplanation();
@@ -1383,24 +1456,20 @@ function positionPopover(popover, anchorEl, expanded = false) {
 
   const rect = anchorEl.getBoundingClientRect();
   const popRect = popover.getBoundingClientRect();
+  const effectiveWidth = expanded
+    ? Math.min(computeExpandedWidth(activeWordData, activeTab), vw - margin * 2)
+    : popRect.width;
 
   const anchorCenterX = rect.left + rect.width / 2;
   let left;
 
   if (expanded) {
-    // Align wider expanded popover cleanly with the reading column when available
-    const readerBody = document.getElementById('reader-body');
-    const colEl = readerBody?.closest('.reader-paginated-viewport') || readerBody;
-    if (colEl) {
-      const colRect = colEl.getBoundingClientRect();
-      left = colRect.left + (colRect.width - popRect.width) / 2;
-    } else {
-      left = anchorCenterX - popRect.width / 2;
-    }
-    left = Math.max(margin, Math.min(left, vw - popRect.width - margin));
+    // Center adaptive-width expanded popover cleanly near clicked word & clamped inside viewport
+    left = anchorCenterX - effectiveWidth / 2;
+    left = Math.max(margin, Math.min(left, vw - effectiveWidth - margin));
   } else {
-    left = anchorCenterX - popRect.width / 2;
-    left = Math.max(margin, Math.min(left, vw - popRect.width - margin));
+    left = anchorCenterX - effectiveWidth / 2;
+    left = Math.max(margin, Math.min(left, vw - effectiveWidth - margin));
   }
 
   const spaceAbove = rect.top - topBound;
