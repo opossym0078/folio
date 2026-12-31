@@ -446,6 +446,10 @@ function renderSettingsModalShell(modal) {
 }
 
 function renderSettingsPaneHTML(tab) {
+  return `<div class="settings-pane__inner">${buildSettingsPaneBodyHTML(tab)}</div>`;
+}
+
+function buildSettingsPaneBodyHTML(tab) {
   const s = getSettings();
 
   if (tab === 'appearance') {

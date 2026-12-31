@@ -57,8 +57,19 @@ let sentenceLoading = false;
 let isSaved = false;
 let savedVocabId = null;
 let activeTab = 'meanings';
-let aiState = { loading: false, data: null, error: null, forWord: '' };
+let activeTenseFilter = 'core';
+let aiState = { loading: false, data: null, error: null, forKey: '' };
+const aiSessionCache = new Map();
 let lookupSeq = 0;
+
+const CORE_TENSE_NAMES = new Set([
+  'present simple',
+  'present continuous',
+  'past simple',
+  'past continuous',
+  'present perfect',
+  'future simple',
+]);
 
 let uiCallbacks = {
   onOpenSettings: (tab) => openSettingsModal(tab),
@@ -186,11 +197,12 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
   activeState = 'compact';
   isCenteredMode = false;
   activeTab = 'meanings';
+  activeTenseFilter = 'core';
   sentenceTranslation = null;
   sentenceLoading = false;
   isSaved = false;
   savedVocabId = null;
-  aiState = { loading: false, data: null, error: null, forWord: '' };
+  aiState = { loading: false, data: null, error: null, forKey: '' };
 
   currentContext = {
     word: String(rawWord).trim(),
@@ -365,11 +377,12 @@ export async function openWordDrawer(rawWord, opts = {}) {
 
   activeState = 'expanded';
   activeTab = opts.initialTab || 'meanings';
+  activeTenseFilter = 'core';
   sentenceTranslation = opts.sentenceTranslation || null;
   sentenceLoading = false;
   isSaved = false;
   savedVocabId = null;
-  aiState = { loading: false, data: null, error: null, forWord: '' };
+  aiState = { loading: false, data: null, error: null, forKey: '' };
 
   currentContext = {
     word: String(rawWord).trim(),
@@ -577,21 +590,45 @@ function renderPopoverSentenceBlock() {
 }
 
 /* =========================================================================
- * Smart Content-Adaptive Dynamic Width (480px..620px)
+ * Smart Adaptive Tabs & Content-Adaptive Width (480px..590px)
  * ========================================================================= */
 
+function getVisibleTabs(data) {
+  const tabs = [{ id: 'meanings', label: 'Значения' }];
+  const g = data?.grammar || {};
+  const hasGrammar = Boolean(g.verb || g.noun || g.adjective || data?.formNote);
+  if (hasGrammar) {
+    tabs.push({ id: 'grammar', label: 'Грамматика' });
+  }
+  const pvCount = Array.isArray(data?.phrasalVerbs) ? data.phrasalVerbs.length : 0;
+  if (pvCount > 0) {
+    tabs.push({ id: 'phrasal', label: 'Фразовые', count: pvCount });
+  }
+  tabs.push({ id: 'ai', label: '✦ AI' });
+  return tabs;
+}
+
+function isVerbPrimaryForData(data) {
+  const primaryPos = String(
+    data?.partOfSpeechPrimary || data?.meanings?.[0]?.partOfSpeech || ''
+  ).toLowerCase();
+  return (
+    primaryPos === 'verb' ||
+    data?.posHint === 'verb' ||
+    Boolean(data?.isIrregular && (!primaryPos || primaryPos === 'verb'))
+  );
+}
+
 function computeExpandedWidth(data, tab = activeTab) {
-  let width = 540;
+  let width = 530;
 
   if (tab === 'meanings') {
     const meanings = Array.isArray(data?.meanings) ? data.meanings : [];
     const examples = Array.isArray(data?.examples) ? data.examples : [];
     let maxLen = 0;
-    let defCount = 0;
 
     for (const m of meanings) {
       for (const d of m.definitions || []) {
-        defCount += 1;
         maxLen = Math.max(
           maxLen,
           String(d.en || '').length,
@@ -604,49 +641,51 @@ function computeExpandedWidth(data, tab = activeTab) {
       maxLen = Math.max(maxLen, String(ex?.en || '').length, String(ex?.ru || '').length);
     }
 
-    if (maxLen > 75) {
-      width = 560;
-    } else if (defCount === 0 && examples.length <= 1 && String(data?.quickTranslation || '').length < 36) {
-      width = 500;
-    } else {
-      width = 540;
-    }
+    width = maxLen > 75 ? 560 : 530;
   } else if (tab === 'grammar') {
-    if (data?.grammar?.verb) {
+    const hasVerb = Boolean(data?.grammar?.verb);
+    const hasNounOrAdj = Boolean(data?.grammar?.noun || data?.grammar?.adjective);
+    if (hasVerb && (isVerbPrimaryForData(data) || !hasNounOrAdj)) {
       const v = normalizeVerbGrammar(data.grammar.verb);
       const forms = [v.base, v.past, v.participle, v.gerund, v.thirdPerson]
         .filter(Boolean)
         .map((s) => String(s));
       const maxFormLen = forms.reduce((acc, f) => Math.max(acc, f.length), 0);
-      width = Math.min(620, Math.max(540, 400 + maxFormLen * 16));
+      width = Math.min(590, Math.max(520, 390 + maxFormLen * 14));
     } else {
-      width = 500;
+      width = 490;
     }
   } else if (tab === 'phrasal') {
-    const phrasals = Array.isArray(data?.phrasalVerbs) ? data.phrasalVerbs : [];
-    const hasRichPhrasal = phrasals.some((pv) => Boolean(pv?.exampleEn));
-    width = hasRichPhrasal ? 560 : 490;
+    width = 540;
   } else if (tab === 'ai') {
-    const hasAiResult = Boolean(aiState.data && aiState.forWord === currentContext.word);
-    width = hasAiResult ? 560 : 490;
+    const key = getCurrentAiKey();
+    const hasAiResult = Boolean(
+      (aiState.data && aiState.forKey === key) || aiSessionCache.has(key)
+    );
+    width = hasAiResult ? 540 : 490;
   }
 
-  return Math.max(480, Math.min(620, Math.round(width)));
+  return Math.max(480, Math.min(600, Math.round(width)));
 }
 
 function applyExpandedWidth(popover) {
-  if (!popover || activeState !== 'expanded') return 540;
+  if (!popover || activeState !== 'expanded') return 530;
   const width = computeExpandedWidth(activeWordData, activeTab);
   popover.style.setProperty('--exp-width', `${width}px`);
   return width;
 }
 
 /* =========================================================================
- * Expanded In-Place Popover Rendering (2-Row Edge-Case-Safe Header + 4 Tabs)
+ * Expanded In-Place Popover Rendering (2-Row Edge-Case-Safe Header + Adaptive Tabs)
  * ========================================================================= */
 
 function renderExpandedPopover(popover) {
   const data = activeWordData || {};
+  const tabs = getVisibleTabs(data);
+  if (!tabs.some((t) => t.id === activeTab)) {
+    activeTab = 'meanings';
+  }
+
   const wordDisplay = currentContext.word;
   const lemma = data.lemma || currentContext.lemma;
   const showLemmaArrow = lemma && lemma.toLowerCase() !== normalizeWord(wordDisplay);
@@ -700,10 +739,15 @@ function renderExpandedPopover(popover) {
     </div>
 
     <div class="drawer-tabs" role="tablist">
-      <button type="button" class="drawer-tab ${activeTab === 'meanings' ? 'is-active' : ''}" data-pop-tab="meanings" role="tab">Значения</button>
-      <button type="button" class="drawer-tab ${activeTab === 'grammar' ? 'is-active' : ''}" data-pop-tab="grammar" role="tab">Грамматика</button>
-      <button type="button" class="drawer-tab ${activeTab === 'phrasal' ? 'is-active' : ''}" data-pop-tab="phrasal" role="tab">Фразовые</button>
-      <button type="button" class="drawer-tab ${activeTab === 'ai' ? 'is-active' : ''}" data-pop-tab="ai" role="tab">AI-контекст</button>
+      ${tabs
+        .map(
+          (t) => `
+          <button type="button" class="drawer-tab ${activeTab === t.id ? 'is-active' : ''}" data-pop-tab="${t.id}" role="tab">
+            ${escapeHtml(t.label)}${t.count ? `<span class="drawer-tab__count">${t.count}</span>` : ''}
+          </button>
+        `
+        )
+        .join('')}
     </div>
 
     <div class="word-popover__exp-body" id="word-popover-exp-body">
@@ -859,6 +903,28 @@ function renderMeaningsTabHTML(data) {
     `);
   }
 
+  // If word has no separate Phrasal tab, show compact inline synonyms/antonyms right here
+  const hasPhrasalTab = Array.isArray(data.phrasalVerbs) && data.phrasalVerbs.length > 0;
+  if (!hasPhrasalTab) {
+    const { synonyms, antonyms } = collectSynsAndAnts(data);
+    if (synonyms.length > 0) {
+      parts.push(`
+        <div class="inline-related-row">
+          <span class="inline-related-row__label">Синонимы:</span>
+          ${synonyms.slice(0, 8).map((s) => `<button type="button" class="syn-chip" data-lookup-word="${escapeAttr(s)}">${escapeHtml(s)}</button>`).join('')}
+        </div>
+      `);
+    }
+    if (antonyms.length > 0) {
+      parts.push(`
+        <div class="inline-related-row">
+          <span class="inline-related-row__label">Антонимы:</span>
+          ${antonyms.slice(0, 6).map((a) => `<button type="button" class="ant-chip" data-lookup-word="${escapeAttr(a)}">${escapeHtml(a)}</button>`).join('')}
+        </div>
+      `);
+    }
+  }
+
   return parts.join('');
 }
 
@@ -882,21 +948,17 @@ function renderGrammarTabHTML(data) {
   const primaryPos = String(
     data.partOfSpeechPrimary || data.meanings?.[0]?.partOfSpeech || ''
   ).toLowerCase();
+  const verbIsPrimary = isVerbPrimaryForData(data);
 
-  const verbIsPrimary =
-    primaryPos === 'verb' ||
-    data.posHint === 'verb' ||
-    Boolean(data.isIrregular && (!primaryPos || primaryPos === 'verb'));
-
-  const buildVerbHTML = (isSecondary = false) => {
+  const buildVerbInnerHTML = (isSecondary = false) => {
     if (!grammar.verb) return '';
     const v = normalizeVerbGrammar(grammar.verb);
     const cells = [
-      { label: 'V1 Base', value: v.base },
-      { label: 'V2 Past', value: v.past },
-      { label: 'V3 Participle', value: v.participle },
-      { label: 'V-ing', value: v.gerund },
-      { label: '3rd Person', value: v.thirdPerson },
+      { label: 'V1', value: v.base },
+      { label: 'V2', value: v.past },
+      { label: 'V3', value: v.participle },
+      { label: '-ing', value: v.gerund },
+      { label: 'he·she·it', value: v.thirdPerson },
     ].filter((c) => c.value);
 
     const blocks = [];
@@ -904,7 +966,7 @@ function renderGrammarTabHTML(data) {
       <section class="drawer-section">
         <div class="verb-type-row">
           <h3 class="drawer-section__title">
-            ${isSecondary ? 'Также как глагол (редко / вторично)' : 'Основные формы глагола'}
+            ${isSecondary ? 'Формы глагола' : 'Основные формы глагола'}
           </h3>
           <span class="${v.isIrregular ? 'irregular-badge' : 'regular-badge'}">
             ${v.isIrregular ? 'Неправильный глагол' : 'Правильный глагол'}
@@ -925,62 +987,59 @@ function renderGrammarTabHTML(data) {
             })
             .join('')}
         </div>
+
+        ${String(v.base || '').toLowerCase() === 'be' ? `
+          <div class="verb-be-strip">
+            <strong>Present:</strong> I am · you/we/they are · he/she/it is &nbsp;|&nbsp;
+            <strong>Past:</strong> I/he/she/it was · you/we/they were
+          </div>
+        ` : ''}
       </section>
     `);
 
-    if (v.conjugationPresent.length || v.conjugationPast.length) {
-      blocks.push(`
-        <section class="drawer-section">
-          <h3 class="drawer-section__title">Спряжение по лицам</h3>
-          <div class="conjugation-grid">
-            ${renderConjugationCard('Present Simple', v.conjugationPresent)}
-            ${renderConjugationCard('Past Simple', v.conjugationPast)}
-          </div>
-        </section>
-      `);
-    }
-
     if (v.tenses.length > 0) {
-      const groups = [
-        { key: 'Present', cls: 'present', label: 'Present · Настоящее время' },
-        { key: 'Past', cls: 'past', label: 'Past · Прошедшее время' },
-        { key: 'Future', cls: 'future', label: 'Future · Будущее время' },
-        { key: 'Passive', cls: 'passive', label: 'Passive Voice · Страдательный залог' },
+      const filters = [
+        { id: 'core', label: 'Основные' },
+        { id: 'Present', label: 'Present' },
+        { id: 'Past', label: 'Past' },
+        { id: 'Future', label: 'Future' },
+        { id: 'Passive', label: 'Passive' },
+        { id: 'all', label: `Все (${v.tenses.length})` },
       ];
 
+      const visibleTenses = filterVerbTenses(v.tenses, activeTenseFilter);
+
       blocks.push(`
         <section class="drawer-section">
-          <h3 class="drawer-section__title">Все времена глагола «${escapeHtml(v.base)}»</h3>
-          <div class="tenses-section">
-            ${groups
-              .map((g) => {
-                const rows = v.tenses.filter((t) => String(t.group || '').toLowerCase() === g.key.toLowerCase());
-                if (!rows.length) return '';
+          <h3 class="drawer-section__title">Времена глагола «${escapeHtml(v.base)}»</h3>
+          <div class="tense-filter-bar" role="tablist" aria-label="Фильтр времён">
+            ${filters
+              .map(
+                (f) => `
+                <button type="button" class="tense-filter-pill ${activeTenseFilter === f.id ? 'is-active' : ''}" data-tense-filter="${f.id}">
+                  ${escapeHtml(f.label)}
+                </button>
+              `
+              )
+              .join('')}
+          </div>
+          <div class="tense-list-compact">
+            ${visibleTenses
+              .map((row) => {
+                const grpCls = String(row.group || 'present').toLowerCase();
                 return `
-                  <div class="tense-group tense-group--${g.cls}">
-                    <div class="tense-group__header">
-                      <span>${g.label}</span>
-                      <span>${rows.length}</span>
+                  <div class="tense-item tense-item--${escapeAttr(grpCls)}">
+                    <div class="tense-item__top">
+                      <div class="tense-item__meta">
+                        <span class="tense-item__name">${escapeHtml(row.name)}</span>
+                        ${row.formula ? `<span class="tense-item__formula">${escapeHtml(row.formula)}</span>` : ''}
+                      </div>
+                      <button type="button" class="icon-btn icon-btn--sm" data-speak-text="${escapeAttr(row.example)}" title="Озвучить" aria-label="Озвучить пример">
+                        ${iconSpeaker(13)}
+                      </button>
                     </div>
-                    ${rows
-                      .map(
-                        (row) => `
-                        <div class="tense-row">
-                          <div class="tense-row__top">
-                            <span class="tense-name">${escapeHtml(row.name)}</span>
-                            ${row.formula ? `<span class="tense-formula">${escapeHtml(row.formula)}</span>` : ''}
-                          </div>
-                          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-                            <div class="tense-example">${escapeHtml(row.example)}</div>
-                            <button type="button" class="icon-btn icon-btn--sm" data-speak-text="${escapeAttr(row.example)}" title="Озвучить" aria-label="Озвучить пример">
-                              ${iconSpeaker(13)}
-                            </button>
-                          </div>
-                          ${row.ru ? `<div class="tense-note">${escapeHtml(row.ru)}</div>` : ''}
-                        </div>
-                      `
-                      )
-                      .join('')}
+                    <div class="tense-item__example">${escapeHtml(row.example)}</div>
+                    ${row.ru ? `<div class="tense-item__note">${escapeHtml(row.ru)}</div>` : ''}
                   </div>
                 `;
               })
@@ -991,6 +1050,20 @@ function renderGrammarTabHTML(data) {
     }
 
     return blocks.join('');
+  };
+
+  const buildVerbHTML = (isSecondary = false) => {
+    if (!grammar.verb) return '';
+    const inner = buildVerbInnerHTML(isSecondary);
+    if (!isSecondary) return inner;
+    return `
+      <details class="secondary-verb-details">
+        <summary>Также употребляется как глагол (редко)</summary>
+        <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 12px;">
+          ${inner}
+        </div>
+      </details>
+    `;
   };
 
   const buildNounHTML = () => {
@@ -1040,9 +1113,8 @@ function renderGrammarTabHTML(data) {
   if (verbIsPrimary) {
     parts.push(buildVerbHTML(false), buildNounHTML(), buildAdjHTML());
   } else if (primaryPos === 'adjective') {
-    parts.push(buildAdjHTML(), buildNounHTML(), buildVerbHTML(true));
+    parts.push(buildAdjHTML(), buildNounHTML(), buildVerbHTML(Boolean(grammar.adjective || grammar.noun)));
   } else {
-    // Noun or other primary POS: prioritize noun & adjective forms before secondary rare verb forms
     parts.push(buildNounHTML(), buildAdjHTML(), buildVerbHTML(Boolean(grammar.noun || grammar.adjective)));
   }
 
@@ -1067,23 +1139,16 @@ function renderGrammarTabHTML(data) {
   return nonEmpty.join('');
 }
 
-function renderConjugationCard(title, rows) {
-  if (!rows.length) return '';
-  return `
-    <div class="conjugation-card">
-      <div class="conjugation-card__title">${escapeHtml(title)}</div>
-      ${rows
-        .map(
-          (r) => `
-          <div class="conjugation-row">
-            <span class="conjugation-pronoun">${escapeHtml(r.pronoun)}</span>
-            <span class="conjugation-verb">${escapeHtml(r.form)}</span>
-          </div>
-        `
-        )
-        .join('')}
-    </div>
-  `;
+function filterVerbTenses(tenses, filterKey) {
+  if (!Array.isArray(tenses)) return [];
+  if (filterKey === 'all') return tenses;
+  if (filterKey === 'core') {
+    const core = tenses.filter((t) => CORE_TENSE_NAMES.has(String(t.name || '').trim().toLowerCase()));
+    return core.length > 0 ? core : tenses.slice(0, 6);
+  }
+  const target = String(filterKey || '').toLowerCase();
+  const matched = tenses.filter((t) => String(t.group || '').toLowerCase() === target);
+  return matched.length > 0 ? matched : tenses;
 }
 
 function renderPhrasalAndSynonymsTabHTML(data) {
@@ -1159,6 +1224,10 @@ function hasAiConfigured(settings = getSettings()) {
   return hasLocalKey || hasServerKey;
 }
 
+function getCurrentAiKey() {
+  return `${normalizeWord(currentContext.word)}|${String(currentContext.sentence || '').trim()}`;
+}
+
 function renderAiTabHTML() {
   const settings = getSettings();
   const hasAi = hasAiConfigured(settings);
@@ -1177,7 +1246,13 @@ function renderAiTabHTML() {
     `;
   }
 
-  if (aiState.loading) {
+  const aiKey = getCurrentAiKey();
+  const cachedData =
+    aiState.data && aiState.forKey === aiKey
+      ? aiState.data
+      : aiSessionCache.get(aiKey) || null;
+
+  if (aiState.loading && aiState.forKey === aiKey) {
     return `
       <div class="ai-card">
         <div class="shimmer" style="height: 18px; width: 55%;"></div>
@@ -1187,7 +1262,7 @@ function renderAiTabHTML() {
     `;
   }
 
-  if (aiState.error) {
+  if (aiState.error && aiState.forKey === aiKey) {
     return `
       <div class="ai-empty-card">
         <div class="ai-empty-card__title">Не удалось получить AI-разбор</div>
@@ -1197,21 +1272,27 @@ function renderAiTabHTML() {
     `;
   }
 
-  if (!aiState.data || aiState.forWord !== currentContext.word) {
+  if (!cachedData) {
     return `
       <div class="ai-empty-card">
-        <div class="ai-empty-card__title">Готово к разбору с ${escapeHtml(settings.aiProvider === 'openai' ? 'OpenAI' : 'Gemini')}</div>
-        <p class="ai-empty-card__text">
-          Разобрать точное значение и грамматическую роль слова «${escapeHtml(currentContext.word)}» в текущем предложении книги.
-        </p>
+        <div class="ai-empty-card__title">Разбор в контексте с ${escapeHtml(settings.aiProvider === 'openai' ? 'OpenAI' : 'Gemini')}</div>
+        ${currentContext.sentence ? `
+          <div class="context-card" style="width: 100%; text-align: left; margin: 2px 0 4px;">
+            <div class="context-card__en">${highlightWordInSentence(currentContext.sentence, currentContext.word)}</div>
+          </div>
+        ` : `
+          <p class="ai-empty-card__text">
+            Разобрать точное значение, оттенки и примеры употребления слова «${escapeHtml(currentContext.word)}».
+          </p>
+        `}
         <button type="button" class="btn btn--primary btn--sm" data-pop-action="run-ai">
-          Объяснить в контексте
+          ✦ Разобрать контекст с AI
         </button>
       </div>
     `;
   }
 
-  const ai = aiState.data;
+  const ai = cachedData;
   const aiExamples = Array.isArray(ai.examples) ? ai.examples : [];
 
   return `
@@ -1253,22 +1334,24 @@ async function runAiExplanation() {
   const settings = getSettings();
   const word = currentContext.word;
   const sentence = currentContext.sentence || `Example using the word "${word}".`;
+  const aiKey = getCurrentAiKey();
   const seq = lookupSeq;
 
-  aiState = { loading: true, data: null, error: null, forWord: word };
+  aiState = { loading: true, data: null, error: null, forKey: aiKey };
   updateExpandedBodyOnly();
 
   try {
     const res = await explainWordWithAI(word, sentence, settings);
     if (seq !== lookupSeq) return;
-    aiState = { loading: false, data: res, error: null, forWord: word };
+    aiSessionCache.set(aiKey, res);
+    aiState = { loading: false, data: res, error: null, forKey: aiKey };
   } catch (err) {
     if (seq !== lookupSeq) return;
     aiState = {
       loading: false,
       data: null,
       error: err?.message || 'Ошибка обращения к AI-сервису',
-      forWord: word,
+      forKey: aiKey,
     };
   }
   if (activeState === 'expanded' && activeTab === 'ai') {
@@ -1289,6 +1372,21 @@ function bindPopoverEvents(popover) {
   popover.onclick = async (e) => {
     e.stopPropagation();
 
+    const tenseFilterBtn = e.target.closest('[data-tense-filter]');
+    if (tenseFilterBtn) {
+      const nextFilter = tenseFilterBtn.dataset.tenseFilter;
+      if (nextFilter && nextFilter !== activeTenseFilter) {
+        const insideSecondary = Boolean(tenseFilterBtn.closest('.secondary-verb-details'));
+        activeTenseFilter = nextFilter;
+        updateExpandedBodyOnly();
+        if (insideSecondary) {
+          const det = popover.querySelector('.secondary-verb-details');
+          if (det) det.open = true;
+        }
+      }
+      return;
+    }
+
     const tabBtn = e.target.closest('[data-pop-tab]');
     if (tabBtn) {
       const nextTab = tabBtn.dataset.popTab;
@@ -1301,11 +1399,6 @@ function bindPopoverEvents(popover) {
         updateExpandedBodyOnly();
         if (!isCenteredMode && activeAnchorEl) {
           positionPopover(popover, activeAnchorEl, true);
-        }
-        if (activeTab === 'ai') {
-          if (hasAiConfigured() && aiState.forWord !== currentContext.word && !aiState.loading) {
-            runAiExplanation();
-          }
         }
       }
       return;
