@@ -189,12 +189,12 @@ body.is-reading .app-main {
 }
 
 .app-view:not([hidden]) {
-  animation: folioFadeUp 190ms var(--ease-out-expo);
+  animation: folioFadeUp 280ms var(--ease-spring-soft);
 }
 
 /* Opacity-only fade for reader so fixed bottom dock never gets a transform containing block */
 #view-reader:not([hidden]) {
-  animation: folioBackdropIn 150ms ease;
+  animation: folioBackdropIn 220ms ease;
 }
 
 /* --------------------------------------------------------------------------

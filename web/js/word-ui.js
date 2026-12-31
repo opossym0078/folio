@@ -61,6 +61,7 @@ let activeTenseFilter = 'core';
 let aiState = { loading: false, data: null, error: null, forKey: '' };
 const aiSessionCache = new Map();
 let lookupSeq = 0;
+let morphTimer = null;
 
 const CORE_TENSE_NAMES = new Set([
   'present simple',
@@ -127,6 +128,30 @@ export function clearActiveWordHighlight() {
   document.querySelectorAll('.w--active').forEach((el) => el.classList.remove('w--active'));
 }
 
+function clearMorphState(popover) {
+  if (morphTimer) {
+    window.clearTimeout(morphTimer);
+    morphTimer = null;
+  }
+  if (popover) {
+    popover.classList.remove('word-popover--morphing');
+  }
+}
+
+function runWithMorph(popover, fn) {
+  if (!popover) {
+    fn();
+    return;
+  }
+  clearMorphState(popover);
+  popover.classList.add('word-popover--morphing');
+  fn();
+  morphTimer = window.setTimeout(() => {
+    morphTimer = null;
+    popover.classList.remove('word-popover--morphing');
+  }, 380);
+}
+
 export function closeWordPopover() {
   lookupSeq += 1;
   activeState = 'closed';
@@ -135,6 +160,7 @@ export function closeWordPopover() {
 
   const popover = document.getElementById('word-popover');
   const backdrop = document.getElementById('word-popover-backdrop');
+  clearMorphState(popover);
   if (popover) {
     popover.hidden = true;
     popover.classList.remove('word-popover--expanded', 'word-popover--centered', 'word-popover--above', 'word-popover--below');
@@ -212,10 +238,12 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
     bookTitle: book?.title || '',
   };
 
-  // Hide backdrop & ensure compact classes
+  // Hide backdrop, cancel any previous morph so new word snaps directly, ensure compact classes
   const backdrop = document.getElementById('word-popover-backdrop');
   if (backdrop) backdrop.hidden = true;
+  clearMorphState(popover);
   popover.classList.remove('word-popover--expanded', 'word-popover--centered');
+  popover.style.removeProperty('--exp-width');
 
   // 2) Synchronous 0ms lookup from RAM / offline quick-dict.json!
   const quickSync = safeQuickWordSync(rawWord);
@@ -242,11 +270,22 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
   // Fast fallback ONLY when word wasn't in quick-dict / chapter cache yet
   if (quickLoading) {
     fetchQuickTranslationFast(rawWord)
-      .then((fastTr) => {
+      .then((fastRes) => {
         if (seq !== lookupSeq) return;
         quickLoading = false;
+        const fastTr =
+          typeof fastRes === 'string'
+            ? fastRes.trim()
+            : String(fastRes?.translation || '').trim();
+        const fastAlts =
+          fastRes && typeof fastRes === 'object' && Array.isArray(fastRes.alts)
+            ? fastRes.alts.filter(Boolean)
+            : [];
         if (fastTr && !activeWordData.quickTranslation) {
           activeWordData.quickTranslation = fastTr;
+        }
+        if (fastAlts.length > 0 && (!Array.isArray(activeWordData.quickAlts) || activeWordData.quickAlts.length === 0)) {
+          activeWordData.quickAlts = fastAlts;
         }
         if (activeState === 'compact' && !popover.hidden) {
           renderCompactPopover(popover);
@@ -464,15 +503,17 @@ function expandCurrentPopover() {
   const popover = document.getElementById('word-popover');
   if (!popover || !activeWordData) return;
 
-  activeState = 'expanded';
-  activeTab = 'meanings';
-  popover.classList.add('word-popover--expanded');
-  popover.classList.remove('word-popover--centered');
+  runWithMorph(popover, () => {
+    activeState = 'expanded';
+    activeTab = 'meanings';
+    popover.classList.add('word-popover--expanded');
+    popover.classList.remove('word-popover--centered');
 
-  renderExpandedPopover(popover);
-  if (activeAnchorEl) {
-    positionPopover(popover, activeAnchorEl, true);
-  }
+    renderExpandedPopover(popover);
+    if (activeAnchorEl) {
+      positionPopover(popover, activeAnchorEl, true);
+    }
+  });
 
   lazyTranslateContextSentence(lookupSeq);
 }
@@ -484,11 +525,13 @@ function collapseCurrentPopover() {
     return;
   }
 
-  activeState = 'compact';
-  popover.classList.remove('word-popover--expanded', 'word-popover--centered');
-  popover.style.removeProperty('--exp-width');
-  renderCompactPopover(popover);
-  positionPopover(popover, activeAnchorEl, false);
+  runWithMorph(popover, () => {
+    activeState = 'compact';
+    popover.classList.remove('word-popover--expanded', 'word-popover--centered');
+    popover.style.removeProperty('--exp-width');
+    renderCompactPopover(popover);
+    positionPopover(popover, activeAnchorEl, false);
+  });
 }
 
 function lazyTranslateContextSentence(seq) {
@@ -1356,11 +1399,13 @@ async function runAiExplanation() {
   }
   if (activeState === 'expanded' && activeTab === 'ai') {
     const popover = document.getElementById('word-popover');
-    applyExpandedWidth(popover);
-    updateExpandedBodyOnly();
-    if (popover && !isCenteredMode && activeAnchorEl) {
-      positionPopover(popover, activeAnchorEl, true);
-    }
+    runWithMorph(popover, () => {
+      applyExpandedWidth(popover);
+      updateExpandedBodyOnly();
+      if (popover && !isCenteredMode && activeAnchorEl) {
+        positionPopover(popover, activeAnchorEl, true);
+      }
+    });
   }
 }
 
@@ -1395,10 +1440,23 @@ function bindPopoverEvents(popover) {
         popover.querySelectorAll('[data-pop-tab]').forEach((b) =>
           b.classList.toggle('is-active', b.dataset.popTab === activeTab)
         );
-        applyExpandedWidth(popover);
-        updateExpandedBodyOnly();
-        if (!isCenteredMode && activeAnchorEl) {
-          positionPopover(popover, activeAnchorEl, true);
+        runWithMorph(popover, () => {
+          applyExpandedWidth(popover);
+          updateExpandedBodyOnly();
+          if (!isCenteredMode && activeAnchorEl) {
+            positionPopover(popover, activeAnchorEl, true);
+          }
+        });
+        // Auto-run AI immediately ONLY when user explicitly clicks into the ✦ AI tab
+        if (activeTab === 'ai' && hasAiConfigured()) {
+          const aiKey = getCurrentAiKey();
+          const alreadyHave =
+            aiSessionCache.has(aiKey) ||
+            (aiState.data && aiState.forKey === aiKey) ||
+            (aiState.loading && aiState.forKey === aiKey);
+          if (!alreadyHave) {
+            runAiExplanation();
+          }
         }
       }
       return;

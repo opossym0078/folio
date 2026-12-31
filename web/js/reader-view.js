@@ -146,7 +146,7 @@ function renderReaderShell() {
   const settings = getSettings();
   const chapter = getCurrentChapter();
   const percent = computeOverallPercent();
-  const progressText = formatProgressPillText(percent);
+  const progressHTML = formatProgressPillHTML(percent);
   const bookmarked = hasBookmarkInCurrentChapter();
   const isFs = isFullscreenActive();
 
@@ -229,7 +229,7 @@ function renderReaderShell() {
               ${iconFullscreen(isFs)}
             </button>
 
-            <span class="reader-percent-pill" id="reader-percent-pill">${escapeHtml(progressText)}</span>
+            <span class="reader-percent-pill" id="reader-percent-pill">${progressHTML}</span>
           </div>
         </div>
       </div>
@@ -1605,14 +1605,14 @@ function computeOverallPercent() {
   return Math.max(0, Math.min(100, Math.round((readWords / totalBookWords) * 100)));
 }
 
-function formatProgressPillText(percent) {
+function formatProgressPillHTML(percent) {
   const meta = chapterWordOffsets[chapterIndex];
   if (!meta) return `${percent}%`;
   const frac = getCurrentChapterFraction();
   const remWords = Math.max(0, Math.round(meta.words * (1 - frac)));
   if (remWords < 25) return `${percent}%`;
   const mins = Math.max(1, Math.ceil(remWords / 200));
-  return `${percent}% · ~${mins} мин`;
+  return `${percent}%<span class="reader-time-est"> · ~${mins} мин</span>`;
 }
 
 function updateProgressUI() {
@@ -1622,7 +1622,7 @@ function updateProgressUI() {
   const focusFill = document.querySelector('#focus-progress-line .focus-progress-line__fill');
   if (focusFill) focusFill.style.width = `${percent}%`;
   const pill = document.getElementById('reader-percent-pill');
-  if (pill) pill.textContent = formatProgressPillText(percent);
+  if (pill) pill.innerHTML = formatProgressPillHTML(percent);
 }
 
 function scheduleProgressSave() {

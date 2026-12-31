@@ -34,7 +34,7 @@ body.is-fullscreen {
   border-top: 1px solid var(--border);
   box-shadow: 0 -6px 24px rgba(36, 30, 24, 0.06);
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  transition: transform 240ms var(--ease-out-expo), opacity 180ms ease;
+  transition: transform 300ms var(--ease-spring-soft), opacity 240ms ease;
 }
 
 [data-theme="night"] .reader-toolbar {
@@ -294,7 +294,7 @@ body.is-focus .reader-stage--paginated {
 }
 
 .reader-aa-popover:not([hidden]) {
-  animation: folioPopIn 160ms var(--ease-out-expo);
+  animation: folioPopIn 250ms var(--ease-spring-soft);
 }
 
 .aa-popover__header {
@@ -625,7 +625,7 @@ body.is-focus .reader-stage--paginated {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  animation: folioFadeUp 180ms var(--ease-out-expo);
+  animation: folioFadeUp 260ms var(--ease-spring-soft);
   break-inside: avoid;
 }
 
@@ -919,6 +919,10 @@ body.is-focus .reader-stage--paginated {
     text-align: right;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+  }
+
+  .reader-time-est {
+    display: none;
   }
 }
 

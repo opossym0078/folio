@@ -17,11 +17,17 @@
   color: var(--ink);
   overflow: visible;
   transform-origin: center top;
-  transition: width 190ms var(--ease-out-expo), max-height 190ms var(--ease-out-expo);
+  transition: width 320ms var(--ease-spring-soft), max-height 340ms var(--ease-spring-soft);
+}
+
+.word-popover.word-popover--morphing {
+  transition: width 340ms var(--ease-spring-soft), max-height 360ms var(--ease-spring-soft),
+              left 320ms var(--ease-spring-soft), top 320ms var(--ease-spring-soft),
+              border-radius 300ms ease, box-shadow 300ms ease;
 }
 
 .word-popover:not([hidden]) {
-  animation: folioPopIn 155ms var(--ease-out-expo);
+  animation: folioPopIn 280ms var(--ease-spring-soft);
 }
 
 .word-popover--above {
@@ -54,7 +60,7 @@
 }
 
 .word-popover--centered:not([hidden]) {
-  animation: folioModalIn 190ms var(--ease-out-expo);
+  animation: folioModalIn 280ms var(--ease-spring-soft);
 }
 
 /* Optional subtle arrow pointer */
@@ -396,7 +402,7 @@
 }
 
 .word-popover__exp-body > * {
-  animation: folioFadeUp 150ms var(--ease-out-expo);
+  animation: folioFadeUp 260ms var(--ease-spring-soft);
 }
 
 /* --------------------------------------------------------------------------
@@ -484,7 +490,7 @@
 
 .drawer-backdrop:not([hidden]),
 .modal-backdrop:not([hidden]) {
-  animation: folioBackdropIn 160ms ease;
+  animation: folioBackdropIn 240ms ease;
 }
 
 .drawer-backdrop {
@@ -1118,7 +1124,7 @@
 .tense-list-compact {
   display: flex;
   flex-direction: column;
-  animation: folioFadeUp 150ms var(--ease-out-expo);
+  animation: folioFadeUp 260ms var(--ease-spring-soft);
 }
 
 .tense-item {
@@ -2192,7 +2198,7 @@ details.secondary-verb-details[open] > summary::after {
 }
 
 .settings-modal:not([hidden]) {
-  animation: folioModalIn 200ms var(--ease-out-expo);
+  animation: folioModalIn 280ms var(--ease-spring-soft);
 }
 
 .settings-modal__header {
@@ -2294,7 +2300,7 @@ details.secondary-verb-details[open] > summary::after {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  animation: folioFadeUp 170ms var(--ease-out-expo);
+  animation: folioFadeUp 250ms var(--ease-spring-soft);
 }
 
 .settings-pane__header {

@@ -47,8 +47,28 @@ const quickDictMap = new Map();
 let quickDictPromise = null;
 let quickDictLoaded = false;
 
-// 2. Per-chapter / ad-hoc quick translations in RAM (word -> Russian gloss)
+// 2. Per-chapter / ad-hoc quick translations in RAM (word -> { main: string, alts: string[] })
 const chapterQuickCache = new Map();
+
+function getChapterQuickEntry(word) {
+  if (!word || !chapterQuickCache.has(word)) return null;
+  const val = chapterQuickCache.get(word);
+  if (typeof val === 'string') return { main: val, alts: [] };
+  if (val && typeof val === 'object' && val.main) {
+    return { main: val.main, alts: Array.isArray(val.alts) ? val.alts : [] };
+  }
+  return null;
+}
+
+function setChapterQuickEntry(word, main, alts = []) {
+  const cleanWord = String(word || '').trim().toLowerCase();
+  const cleanMain = String(main || '').trim();
+  if (!cleanWord || !cleanMain) return;
+  const cleanAlts = Array.isArray(alts) ? alts.map((s) => String(s || '').trim()).filter(Boolean) : [];
+  const prev = getChapterQuickEntry(cleanWord);
+  const mergedAlts = cleanAlts.length > 0 ? cleanAlts : (prev?.alts || []);
+  chapterQuickCache.set(cleanWord, { main: cleanMain, alts: mergedAlts });
+}
 
 // 3. Full enriched dictionary lookup objects in RAM (clean word -> enriched object)
 const fullLookupCache = new Map();
@@ -180,9 +200,11 @@ function lookupRamQuickDetails(analysis) {
   const cleanEntry = getQuickDictEntry(clean);
   const lemmaEntry = lemma && lemma !== clean ? getQuickDictEntry(lemma) : null;
 
+  // Also check candidateLemmas whenever lemmaEntry is missing so inflected forms ALWAYS pull base alts!
   let candidateEntry = null;
-  if (!cleanEntry && !lemmaEntry) {
+  if (!lemmaEntry) {
     for (const cand of analysis.candidateLemmas || []) {
+      if (!cand || cand === clean) continue;
       const hit = getQuickDictEntry(cand);
       if (hit) {
         candidateEntry = hit;
@@ -191,9 +213,8 @@ function lookupRamQuickDetails(analysis) {
     }
   }
 
-  const chapterClean = clean && chapterQuickCache.has(clean) ? chapterQuickCache.get(clean) : '';
-  const chapterLemma =
-    lemma && lemma !== clean && chapterQuickCache.has(lemma) ? chapterQuickCache.get(lemma) : '';
+  const chapterClean = getChapterQuickEntry(clean);
+  const chapterLemma = lemma && lemma !== clean ? getChapterQuickEntry(lemma) : null;
 
   const irregRu =
     (lemma && Object.prototype.hasOwnProperty.call(IRREGULAR_VERBS, lemma) && IRREGULAR_VERBS[lemma].ru) ||
@@ -202,23 +223,31 @@ function lookupRamQuickDetails(analysis) {
 
   let primary =
     cleanEntry?.main ||
-    chapterClean ||
+    chapterClean?.main ||
     lemmaEntry?.main ||
-    chapterLemma ||
+    chapterLemma?.main ||
     candidateEntry?.main ||
     '';
 
   const rawAlts = [];
   if (cleanEntry?.alts?.length) rawAlts.push(...cleanEntry.alts);
-  if (chapterClean && primary && chapterClean.toLowerCase() !== primary.toLowerCase()) {
-    rawAlts.push(chapterClean);
+  if (chapterClean?.main && primary && chapterClean.main.toLowerCase() !== primary.toLowerCase()) {
+    rawAlts.push(chapterClean.main);
   }
-  // For inflected forms (e.g. stood -> stand), enrich with base lemma's rich Russian meanings at t = 0ms!
-  if (lemmaEntry) {
-    if (lemmaEntry.main) rawAlts.push(lemmaEntry.main);
-    if (lemmaEntry.alts?.length) rawAlts.push(...lemmaEntry.alts);
+  if (chapterClean?.alts?.length) rawAlts.push(...chapterClean.alts);
+
+  // For inflected forms (e.g. stood -> stand, remembered -> remember, borders -> border),
+  // ALWAYS enrich quickAlts with the base lemma's rich Russian meanings at t = 0ms!
+  const baseEntry = lemmaEntry || candidateEntry;
+  if (baseEntry) {
+    if (baseEntry.main) rawAlts.push(baseEntry.main);
+    if (baseEntry.alts?.length) rawAlts.push(...baseEntry.alts);
   }
-  if (candidateEntry?.alts?.length) rawAlts.push(...candidateEntry.alts);
+  if (chapterLemma) {
+    if (chapterLemma.main) rawAlts.push(chapterLemma.main);
+    if (chapterLemma.alts?.length) rawAlts.push(...chapterLemma.alts);
+  }
+
   if (irregRu) {
     const irregParts = irregRu.split(/[;,]/).map((s) => s.trim()).filter(Boolean);
     if (!primary && irregParts.length > 0) {
@@ -244,7 +273,10 @@ function lookupRamQuickDetails(analysis) {
   }
 
   // Prefer exact IPA of clicked word form (never copy stand's /stænd/ onto stood!)
-  const ipa = cleanEntry?.ipa || (!lemmaEntry && candidateEntry && analysis.clean === analysis.lemma ? candidateEntry.ipa : '') || '';
+  const ipa =
+    cleanEntry?.ipa ||
+    (!cleanEntry && analysis.clean === analysis.lemma && baseEntry?.ipa ? baseEntry.ipa : '') ||
+    '';
 
   return {
     quickTranslation: primary,
@@ -815,25 +847,53 @@ export function getQuickWordSync(rawWord) {
 
 /**
  * Ultra-fast single-word translation fallback (~150ms) ONLY when getQuickWordSync returns null.
- * Translates ONLY the single word (never waits for Free Dictionary or examples).
+ * Uses Google Translate dt=t&dt=bd in a SINGLE HTTP request to return BOTH primary translation
+ * AND alternative Russian meanings ({ translation, alts }) with zero 2-stage pop-in!
  */
 export async function fetchQuickTranslationFast(rawWord) {
   const analysis = analyzeWordForm(rawWord);
-  if (!analysis.clean) return '';
+  if (!analysis.clean) return { translation: '', alts: [] };
 
-  const existing = lookupRamQuickTranslation(analysis);
-  if (existing) return existing;
+  const existing = lookupRamQuickDetails(analysis);
+  if (existing.quickTranslation) {
+    return { translation: existing.quickTranslation, alts: existing.quickAlts };
+  }
 
   const key = analysis.clean;
   if (inflightQuick.has(key)) {
     return inflightQuick.get(key);
   }
 
+  const collectDictAlts = (primary, dictEntries = []) => {
+    const normRu = (s) => String(s || '').trim().toLowerCase().replace(/ё/g, 'е');
+    const seen = new Set(primary ? [normRu(primary)] : []);
+    const out = [];
+    for (const block of dictEntries || []) {
+      for (const term of block?.translations || []) {
+        const trimmed = String(term || '').trim();
+        const norm = normRu(trimmed);
+        if (!trimmed || seen.has(norm)) continue;
+        seen.add(norm);
+        out.push(trimmed);
+        if (out.length >= 4) return out;
+      }
+    }
+    return out;
+  };
+
   const promise = (async () => {
     let translation = '';
+    let alts = [];
 
-    // 1. Try local FastAPI /api/translate if online
-    if (isBackendOnline()) {
+    // 1. Single-call Google Translate with dt=t&dt=bd (primary + multi-meaning alts in ~150ms!)
+    const directRes = await directTranslateChunk(analysis.clean, 'en', 'ru', true);
+    if (directRes?.translation) {
+      translation = directRes.translation.trim();
+      alts = collectDictAlts(translation, directRes.dictEntries);
+    }
+
+    // 2. Fallback to local FastAPI /api/translate if direct call failed
+    if (!translation && isBackendOnline()) {
       try {
         const data = await fetchJsonWithTimeout(
           apiUrl('/api/translate'),
@@ -848,41 +908,51 @@ export async function fetchQuickTranslationFast(rawWord) {
           translation = data.translation.trim();
         }
       } catch {
-        // Fall through to direct Google Translate
+        // Non-fatal
       }
     }
 
-    // 2. Direct single-word Google gtx -> MyMemory
-    if (!translation) {
-      const res = await directTranslateChunk(analysis.clean, 'en', 'ru', false);
-      if (res?.translation) {
-        translation = res.translation.trim();
-      }
-    }
-
-    // 3. If untranslated ASCII echo and lemma differs, try lemma
+    // 3. If untranslated ASCII echo (or no alts) and lemma differs, try lemma with dt=bd
     if (
       (!translation || (!hasCyrillic(translation) && normalizeWord(translation) === analysis.clean)) &&
       analysis.lemma &&
       analysis.lemma !== analysis.clean
     ) {
-      const lemmaRes = await directTranslateChunk(analysis.lemma, 'en', 'ru', false);
+      const lemmaRes = await directTranslateChunk(analysis.lemma, 'en', 'ru', true);
       if (lemmaRes?.translation) {
         translation = lemmaRes.translation.trim();
+        alts = collectDictAlts(translation, lemmaRes.dictEntries);
+      }
+    }
+
+    // Also blend any known base-lemma alts from quickDict if still empty
+    if (alts.length === 0 && analysis.lemma && analysis.lemma !== analysis.clean) {
+      const lemmaEntry = getQuickDictEntry(analysis.lemma);
+      if (lemmaEntry) {
+        const normRu = (s) => String(s || '').trim().toLowerCase().replace(/ё/g, 'е');
+        const seen = new Set(translation ? [normRu(translation)] : []);
+        for (const t of [lemmaEntry.main, ...(lemmaEntry.alts || [])]) {
+          const trimmed = String(t || '').trim();
+          const norm = normRu(trimmed);
+          if (!trimmed || seen.has(norm)) continue;
+          seen.add(norm);
+          alts.push(trimmed);
+          if (alts.length >= 4) break;
+        }
       }
     }
 
     if (translation) {
-      chapterQuickCache.set(analysis.clean, translation);
+      setChapterQuickEntry(analysis.clean, translation, alts);
     }
-    return translation;
+    return { translation, alts };
   })();
 
   inflightQuick.set(key, promise);
   try {
     return await promise;
   } catch {
-    return '';
+    return { translation: '', alts: [] };
   } finally {
     inflightQuick.delete(key);
   }
@@ -986,7 +1056,7 @@ export function prewarmChapterWords(chapterText) {
             for (let j = 0; j < batch.length; j++) {
               const ru = lines[j].replace(/[.。;,]+$/, '').trim();
               if (ru && hasCyrillic(ru)) {
-                chapterQuickCache.set(batch[j], ru);
+                setChapterQuickEntry(batch[j], ru);
               }
             }
           }
@@ -1047,7 +1117,7 @@ export async function lookupWord(rawWord, contextSentence = '') {
       };
       fullLookupCache.set(analysis.clean, hydrated);
       if (hydrated.quickTranslation) {
-        chapterQuickCache.set(analysis.clean, hydrated.quickTranslation);
+        setChapterQuickEntry(analysis.clean, hydrated.quickTranslation, hydrated.quickAlts || []);
       }
       return hydrated;
     }
@@ -1083,7 +1153,7 @@ export async function lookupWord(rawWord, contextSentence = '') {
           );
           fullLookupCache.set(analysis.clean, enriched);
           if (enriched.quickTranslation) {
-            chapterQuickCache.set(analysis.clean, enriched.quickTranslation);
+            setChapterQuickEntry(analysis.clean, enriched.quickTranslation, enriched.quickAlts || []);
           }
           try {
             await setCachedLookup(cacheKey, enriched);
@@ -1229,7 +1299,7 @@ export async function lookupWord(rawWord, contextSentence = '') {
     if (hasRemoteData) {
       fullLookupCache.set(analysis.clean, enriched);
       if (enriched.quickTranslation) {
-        chapterQuickCache.set(analysis.clean, enriched.quickTranslation);
+        setChapterQuickEntry(analysis.clean, enriched.quickTranslation, enriched.quickAlts || []);
       }
       try {
         await setCachedLookup(cacheKey, enriched);

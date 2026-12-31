@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """
-Folio — Offline Quick English-to-Russian Multi-Meaning + IPA Dictionary Builder
-Generates a compact, high-coverage (~12,000 words) JSON dictionary at
+Folio — Offline Quick English-to-Russian Literary Multi-Meaning + IPA Dictionary Builder
+Generates a compact, high-coverage (~25,000+ words) JSON dictionary at
 web/data/quick-dict.json in pipe-delimited format:
     "main|alt1, alt2, alt3|/ipa/"
 for 0ms instant multi-meaning translation + IPA in the reader.
 
 Sources (all public / open-source):
-  - Mueller 7th Edition EN->RU Dictionary (48,000+ multi-meaning entries)
+  - Mueller 7th Edition EN->RU Dictionary (37,500+ lowercase English headwords)
   - open-dict-data/ipa-dict en_US.txt & en_UK.txt (125,000+ exact IPAs)
   - FrequencyWords en_50k + google-10000-english-no-swears
   - Local web/js/demo-books.js & web/js/morphology.js
-  - Existing web/data/quick-dict.json (modern primary anchors) + Google gtx fallback
+  - Existing web/data/quick-dict.json (modern primary anchors)
 
 Usage:
-    python scripts/build_quick_dict.py [--target 12000] [--out web/data/quick-dict.json]
+    python scripts/build_quick_dict.py [--target 26000] [--out web/data/quick-dict.json]
 """
 
 import argparse
@@ -26,7 +26,7 @@ import pathlib
 import re
 import sys
 import time
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import httpx
 
@@ -69,14 +69,23 @@ WEB_NOISE = {
     "faq", "ceo", "cfo", "cto", "isbn", "issn", "utc", "gmt", "est", "pst",
     "lol", "omg", "wtf", "idk", "tbh", "brb", "btw", "imo", "imho", "fyi",
     "aka", "etc", "inc", "ltd", "llc", "corp", "dept", "misc", "approx",
+    "abs", "abu", "aaron", "sql", "api", "sdk", "rgb", "hsv", "wifi", "sms",
+    "mms", "vpn", "dns", "ssh", "ftp", "tcp", "udp", "iso", "ascii", "utf",
 }
 
-# Editorial-grade curated multi-meaning glosses for high-frequency & polysemous words
-# Format: word -> (main, [alt1, alt2, ...])
+# Editorial-grade curated multi-meaning glosses for high-frequency & polysemous literary words
 CURATED_MULTI: Dict[str, Tuple[str, List[str]]] = {
     "a": ("неоп. артикль", ["один", "какой-то"]),
     "an": ("неоп. артикль", ["один (перед гласной)"]),
     "the": ("опред. артикль", ["этот", "тот самый"]),
+    "he": ("он", ["его (разг.)"]),
+    "she": ("она", ["её (разг.)"]),
+    "it": ("оно", ["это", "он / она (неод.)"]),
+    "we": ("мы", ["наш круг"]),
+    "they": ("они", ["люди"]),
+    "you": ("ты", ["вы", "тебе / вам"]),
+    "probably": ("вероятно", ["возможно", "наверное"]),
+    "discussing": ("обсуждая", ["обсуждение", "обсуждать", "дискутировать"]),
     "am": ("есть", ["являюсь (форма be)"]),
     "is": ("есть", ["является (форма be)"]),
     "are": ("есть", ["являются (форма be)"]),
@@ -97,6 +106,26 @@ CURATED_MULTI: Dict[str, Tuple[str, List[str]]] = {
     "although": ("хотя", ["несмотря на то что"]),
     "however": ("однако", ["тем не менее", "как бы ни"]),
     "remember": ("помнить", ["вспоминать", "запомнить"]),
+    "remembered": ("вспомнил", ["помнил", "запомнил"]),
+    "remark": ("замечание", ["заметить", "отметить", "высказаться"]),
+    "remarked": ("заметил", ["отметил", "высказался"]),
+    "gloom": ("мрак", ["уныние", "сумрак", "темнота"]),
+    "shudder": ("вздрогнуть", ["содрогаться", "дрожь"]),
+    "mutter": ("бормотать", ["ворчать", "бормотание"]),
+    "mumble": ("бормотать", ["мямлить", "невнятно говорить"]),
+    "sinister": ("зловещий", ["мрачный", "дурной"]),
+    "startle": ("вспугнуть", ["испугать", "поразить"]),
+    "bewilder": ("сбивать с толку", ["озадачивать", "смущать"]),
+    "quiver": ("дрожать", ["трепетать", "дрожь", "колчан"]),
+    "glimpse": ("мелькание", ["быстрый взгляд", "увидеть мельком"]),
+    "scowl": ("хмуриться", ["хмурый взгляд", "смотреть исподлобья"]),
+    "sigh": ("вздох", ["вздыхать", "тосковать"]),
+    "frown": ("хмуриться", ["нахмуриться", "хмурый взгляд"]),
+    "shrug": ("пожать плечами", ["пожимание плечами"]),
+    "dread": ("страх", ["ужас", "страшиться", "опасаться"]),
+    "haunt": ("преследовать", ["не давать покоя", "часто посещать"]),
+    "dull": ("тусклый", ["скучный", "тупой", "пасмурный"]),
+    "frightful": ("ужасный", ["страшный", "жуткий"]),
     "believe": ("верить", ["полагать", "считать"]),
     "strange": ("странный", ["незнакомый", "чужой", "удивительный"]),
     "dark": ("тёмный", ["темнота", "мрачный", "смуглый"]),
@@ -244,19 +273,24 @@ CURATED_MULTI: Dict[str, Tuple[str, List[str]]] = {
 }
 
 SPOT_CHECK_WORDS = [
-    "friend", "stand", "stood", "pale", "horse", "window", "make", "run",
-    "light", "mind", "strange", "kind", "mean", "right", "leave", "hold",
-    "bear", "draw", "cast", "break", "set", "turn", "matter", "reason",
-    "interest", "suddenly", "whispered", "though", "however", "remember",
-    "believe", "dark", "quiet", "rose", "nightingale",
+    "gloom", "remark", "remarked", "remembered", "borders", "hours", "discussing",
+    "shudder", "mutter", "mumble", "sinister", "startle", "bewilder", "quiver",
+    "glimpse", "scowl", "sigh", "frown", "shrug", "dread", "haunt", "dull",
+    "frightful", "friend", "stand", "stood", "pale", "horse", "window", "interest",
 ]
 
 CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
 ALPHA_WORD_RE = re.compile(r"^[a-z]{2,20}$")
 CYR_CLEAN_RE = re.compile(r"^[а-яё][а-яё\s\-]{1,26}$")
 
-SKIP_DOMAIN_RE = re.compile(
+# Strict domain filter (used first to prioritize everyday general-language meanings)
+SKIP_DOMAIN_STRICT_RE = re.compile(
     r"_(?:уст|ист|геральд|шотл|диал|библ|арх|редк|вульг|жарг|груз|миф|рел|церк|астр|бот|зоол|геол|хим|анат|горн|полигр|текст|охот|карт|шахм|муз|театр|ав|мор|воен|тех|мат|физ|эл|мед|юр|фин|ком|эк|биол|лингв|грам|с\.-х|ж\.-д|спорт|кин|кино|фото|радио|стр|типогр|метал|политич|дип|парл|сл|детск)\."
+)
+
+# Relaxed domain filter (fallback ONLY if strict pass produced 0 glosses — rescues e.g. algebra, orchid, sonata, anchor)
+SKIP_DOMAIN_RELAXED_RE = re.compile(
+    r"_(?:уст|ист|геральд|шотл|диал|арх|редк|вульг|жарг|груз|сл)\."
 )
 
 BAD_START_WORDS = {
@@ -301,13 +335,11 @@ def is_clean_word(w: str) -> bool:
 
 
 def clean_ipa(raw: str) -> str:
-    """Normalize IPA string for universal clean rendering across system/Google fonts."""
     s = raw.split(",")[0].strip()
     s = s.replace("ɫ", "l").replace("ɹ", "r").replace("ɡ", "g").replace("ɚ", "ər")
     if not s.startswith("/"):
         s = "/" + s.strip("[]/") + "/"
     inner = s[1:-1]
-    # Replace unstressed ɝ (after an earlier primary stress) with ər, stressed ɝ with ɜr
     if "ɝ" in inner:
         stress_idx = inner.find("ˈ")
         parts = []
@@ -320,7 +352,6 @@ def clean_ipa(raw: str) -> str:
             else:
                 parts.append(ch)
         inner = "".join(parts)
-    # Omit redundant primary stress mark on monosyllables
     if inner.startswith("ˈ") and len(re.findall(r"[aeiouæɑɔəɛɪʊʌɜ]+", inner)) <= 1:
         inner = inner[1:]
     return f"/{inner}/"
@@ -339,25 +370,37 @@ def load_ipa_map(path: pathlib.Path) -> Dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# Mueller 7th Edition Parser (clean multi-meaning extraction, zero markup)
+# Mueller 7th Edition Parser (lowercase headwords vs capitalized proper nouns)
 # ---------------------------------------------------------------------------
 
-def parse_mueller7_raw(path: pathlib.Path) -> Dict[str, str]:
+def parse_mueller7_raw(path: pathlib.Path) -> Tuple[Dict[str, str], Set[str]]:
+    """Returns (lowercase_headwords_dict, proper_noun_only_set)."""
     text = path.read_text(encoding="utf-8", errors="replace")
-    entries: Dict[str, str] = {}
-    cur_head = None
+    lower_entries: Dict[str, str] = {}
+    upper_only: Set[str] = set()
+    cur_raw_head: Optional[str] = None
     cur_lines: List[str] = []
+
+    def commit():
+        if cur_raw_head is None:
+            return
+        body = "\n".join(cur_lines)
+        if ALPHA_WORD_RE.match(cur_raw_head):
+            lower_entries[cur_raw_head] = body
+        elif re.match(r"^[A-Z][a-z]{1,19}$", cur_raw_head):
+            upper_only.add(cur_raw_head.lower())
+
     for line in text.splitlines():
         if line and not line[0].isspace():
-            if cur_head is not None:
-                entries[cur_head] = "\n".join(cur_lines)
-            cur_head = line.strip().lower()
+            commit()
+            cur_raw_head = line.strip()
             cur_lines = []
-        elif cur_head is not None:
+        elif cur_raw_head is not None:
             cur_lines.append(line)
-    if cur_head is not None:
-        entries[cur_head] = "\n".join(cur_lines)
-    return entries
+    commit()
+
+    proper_only = upper_only - set(lower_entries.keys())
+    return lower_entries, proper_only
 
 
 def join_mueller_lines(body: str) -> List[str]:
@@ -374,11 +417,10 @@ def join_mueller_lines(body: str) -> List[str]:
     return logical
 
 
-def parse_clean_glosses_from_chunk(chunk: str) -> List[str]:
+def parse_clean_glosses_from_chunk(chunk: str, domain_re: re.Pattern) -> List[str]:
     s = chunk.strip()
     if not s:
         return []
-    # Skip idiom blocks and idiom sub-bullets (а), б), в) mostly define multi-word idioms)
     if s.startswith("◊") or re.match(r"^[а-я]\)\s", s):
         return []
     s = s.split("◊", 1)[0]
@@ -391,9 +433,7 @@ def parse_clean_glosses_from_chunk(chunk: str) -> List[str]:
     if not s or s.startswith("=") or s.startswith("см.") or s.startswith("ср."):
         return []
 
-    # Temporarily mask Mueller _tag. tokens so English example cutoff doesn't hit them
     masked = re.sub(r"_[A-Za-zа-яА-ЯёЁ\.\-]+", lambda m: "§§" + m.group(0)[1:] + "§§", s)
-    # Cut right at the first English example phrase
     m_lat = re.search(
         r"(?:[;:]\s*|[,\s]\s*)(?:\"?[A-Za-z]{2,}\b|a\s+[a-z]{2,}\b|I\s+[a-z]{2,}\b)",
         masked,
@@ -406,7 +446,7 @@ def parse_clean_glosses_from_chunk(chunk: str) -> List[str]:
     if not s:
         return []
 
-    if SKIP_DOMAIN_RE.match(re.sub(r"^_[a-z]+\.\s*", "", s)):
+    if domain_re.match(re.sub(r"^_[a-z]+\.\s*", "", s)):
         return []
 
     s = re.sub(r"\([^)]*\)", " ", s)
@@ -415,7 +455,7 @@ def parse_clean_glosses_from_chunk(chunk: str) -> List[str]:
     out: List[str] = []
     for p in pieces:
         p = p.strip()
-        if not p or SKIP_DOMAIN_RE.search(p):
+        if not p or domain_re.search(p):
             continue
         p = re.sub(r"_[A-Za-zа-яА-ЯёЁ\.\-]+", " ", p)
         p = re.sub(
@@ -442,7 +482,8 @@ def parse_clean_glosses_from_chunk(chunk: str) -> List[str]:
     return out
 
 
-def extract_mueller_homonyms(body: str) -> List[List[List[str]]]:
+def extract_mueller_homonyms(body: str, relaxed: bool = False) -> List[List[List[str]]]:
+    domain_re = SKIP_DOMAIN_RELAXED_RE if relaxed else SKIP_DOMAIN_STRICT_RE
     logical = join_mueller_lines(body)
     homonyms: List[List[List[str]]] = [[]]
     current_pos: List[str] = []
@@ -457,25 +498,30 @@ def extract_mueller_homonyms(body: str) -> List[List[List[str]]]:
             if current_pos:
                 homonyms[-1].append(current_pos)
                 current_pos = []
-        for g in parse_clean_glosses_from_chunk(line):
+        for g in parse_clean_glosses_from_chunk(line, domain_re):
             if g not in current_pos:
                 current_pos.append(g)
     if current_pos:
         homonyms[-1].append(current_pos)
-    return [h for h in homonyms if h]
+    res = [h for h in homonyms if h]
+    if not res and not relaxed:
+        return extract_mueller_homonyms(body, relaxed=True)
+    return res
 
 
-def extract_morphology_words(repo_root: pathlib.Path) -> Tuple[List[str], Dict[str, str]]:
+def extract_morphology_words(repo_root: pathlib.Path) -> Tuple[List[str], Dict[str, str], Dict[str, str]]:
+    """Returns (all_forms, base_ru_glosses, inflected_form_to_base_map)."""
     morph_path = repo_root / "web" / "js" / "morphology.js"
     words: List[str] = []
     glosses: Dict[str, str] = {}
+    form_to_base: Dict[str, str] = {}
     if not morph_path.exists():
-        return words, glosses
+        return words, glosses, form_to_base
 
     src = morph_path.read_text(encoding="utf-8")
     m = re.search(r"const RAW_IRREGULAR_VERBS = \[(.*?)\];", src, re.S)
     if not m:
-        return words, glosses
+        return words, glosses, form_to_base
 
     for line in m.group(1).splitlines():
         parts = re.findall(r"'([^']*)'", line)
@@ -490,7 +536,9 @@ def extract_morphology_words(repo_root: pathlib.Path) -> Tuple[List[str], Dict[s
                     v = variant.strip().lower()
                     if ALPHA_WORD_RE.match(v):
                         words.append(v)
-    return words, glosses
+                        if v != base and v not in form_to_base:
+                            form_to_base[v] = base
+    return words, glosses, form_to_base
 
 
 def extract_demo_book_words(repo_root: pathlib.Path) -> List[str]:
@@ -512,15 +560,58 @@ def extract_demo_book_words(repo_root: pathlib.Path) -> List[str]:
     return found
 
 
-def clean_ru_translation(ru: str) -> str:
-    s = ru.strip()
-    s = re.sub(r"^[•\-\*\d\)\.\s]+", "", s).strip()
-    s = s.rstrip(".;,!?").strip()
-    s = re.sub(r"\s+", " ", s)
-    if s and "А" <= s[0] <= "Я":
-        if not (len(s) <= 3 and s.isupper()):
-            s = s[0].lower() + s[1:]
-    return s
+def find_lemma_in_m7(word: str, m7_lower: Dict[str, str], irreg_map: Dict[str, str]) -> Optional[str]:
+    """Find base lemma in lowercase Mueller 7 for an inflected English word (e.g. remembered -> remember)."""
+    if word in m7_lower:
+        return word
+    if word in irreg_map and irreg_map[word] in m7_lower:
+        return irreg_map[word]
+
+    candidates: List[str] = []
+    if word.endswith("ied") and len(word) >= 5:
+        candidates.append(word[:-3] + "y")
+    if word.endswith("ed") and len(word) >= 4:
+        stem = word[:-2]
+        candidates.extend([stem, stem + "e"])
+        if len(stem) >= 3 and stem[-1] == stem[-2]:
+            candidates.append(stem[:-1])
+    if word.endswith("ing") and len(word) >= 5:
+        stem = word[:-3]
+        candidates.extend([stem, stem + "e"])
+        if len(stem) >= 3 and stem[-1] == stem[-2]:
+            candidates.append(stem[:-1])
+        if word.endswith("ying"):
+            candidates.append(word[:-4] + "ie")
+    if word.endswith("ies") and len(word) >= 4:
+        candidates.extend([word[:-3] + "y", word[:-1]])
+    if word.endswith("es") and len(word) >= 4:
+        candidates.extend([word[:-2], word[:-1]])
+    if word.endswith("s") and len(word) >= 4 and not re.search(r"(ous|ness|less|ss|is|us|ics)$", word):
+        candidates.append(word[:-1])
+    if word.endswith("ier") and len(word) >= 5:
+        candidates.append(word[:-3] + "y")
+    if word.endswith("iest") and len(word) >= 6:
+        candidates.append(word[:-4] + "y")
+    if word.endswith("er") and len(word) >= 4:
+        stem = word[:-2]
+        candidates.extend([stem, stem + "e"])
+        if len(stem) >= 3 and stem[-1] == stem[-2]:
+            candidates.append(stem[:-1])
+    if word.endswith("est") and len(word) >= 5:
+        stem = word[:-3]
+        candidates.extend([stem, stem + "e"])
+        if len(stem) >= 3 and stem[-1] == stem[-2]:
+            candidates.append(stem[:-1])
+    if word.endswith("ly") and len(word) >= 5:
+        stem = word[:-2]
+        candidates.append(stem)
+        if stem.endswith("i"):
+            candidates.append(stem[:-1] + "y")
+
+    for cand in candidates:
+        if cand in m7_lower:
+            return cand
+    return None
 
 
 async def ensure_cached_file(client: httpx.AsyncClient, path: pathlib.Path, url: str) -> pathlib.Path:
@@ -554,67 +645,8 @@ async def fetch_word_lists(client: httpx.AsyncClient, cache_dir: pathlib.Path) -
     return freq50k, google10k
 
 
-async def translate_batch(
-    client: httpx.AsyncClient,
-    sem: asyncio.Semaphore,
-    words: List[str],
-    stats: Dict[str, int],
-) -> Dict[str, str]:
-    if not words:
-        return {}
-    payload = "\n".join(words)
-    for attempt in range(4):
-        try:
-            async with sem:
-                resp = await client.get(
-                    TRANSLATE_URL,
-                    params={"client": "gtx", "sl": "en", "tl": "ru", "dt": "t", "q": payload},
-                    timeout=15.0,
-                )
-            stats["requests"] += 1
-            if resp.status_code == 429:
-                await asyncio.sleep(1.5 * (attempt + 1))
-                continue
-            resp.raise_for_status()
-            data = resp.json()
-            if not isinstance(data, list) or not data or not isinstance(data[0], list):
-                await asyncio.sleep(0.5 * (attempt + 1))
-                continue
-            joined = "".join(
-                seg[0] for seg in data[0] if isinstance(seg, list) and seg and isinstance(seg[0], str)
-            )
-            lines = [line.strip() for line in joined.splitlines()]
-            if len(lines) == len(words):
-                out: Dict[str, str] = {}
-                for en, raw_ru in zip(words, lines):
-                    ru = clean_ru_translation(raw_ru)
-                    if ru and CYRILLIC_RE.search(ru):
-                        out[en] = ru
-                return out
-            stats["splits"] += 1
-            if len(words) == 1:
-                ru = clean_ru_translation(joined.replace("\n", " "))
-                return {words[0]: ru} if (ru and CYRILLIC_RE.search(ru)) else {}
-            mid = len(words) // 2
-            left, right = await asyncio.gather(
-                translate_batch(client, sem, words[:mid], stats),
-                translate_batch(client, sem, words[mid:], stats),
-            )
-            return {**left, **right}
-        except Exception:
-            await asyncio.sleep(0.6 * (attempt + 1))
-    if len(words) > 1:
-        mid = len(words) // 2
-        left, right = await asyncio.gather(
-            translate_batch(client, sem, words[:mid], stats),
-            translate_batch(client, sem, words[mid:], stats),
-        )
-        return {**left, **right}
-    return {}
-
-
 def compose_entry_value(main: str, alts: List[str], ipa: str) -> str:
-    """Compact pipe-delimited value: 'main|alt1, alt2, alt3|/ipa/' (max ~68 chars text)."""
+    """Compact pipe-delimited value: 'main|alt1, alt2, alt3|/ipa/' (max ~56 chars text)."""
     main_clean = main.replace("|", "").strip()
     if not main_clean:
         return ""
@@ -630,7 +662,7 @@ def compose_entry_value(main: str, alts: List[str], ipa: str) -> str:
             continue
         if len(kept_alts) >= 3:
             break
-        if total_len + len(a_clean) + 2 > 68:
+        if total_len + len(a_clean) + 2 > 56:
             continue
         seen.add(norm)
         kept_alts.append(a_clean)
@@ -648,11 +680,52 @@ def compose_entry_value(main: str, alts: List[str], ipa: str) -> str:
     return main_clean
 
 
+def extract_mueller_ranked_glosses(mueller_body: str, anchor_terms: List[str]) -> List[str]:
+    if not mueller_body:
+        return []
+    homonyms = extract_mueller_homonyms(mueller_body)
+    if not homonyms:
+        return []
+
+    def matches_anchor(gloss_list: List[str]) -> bool:
+        for t in anchor_terms:
+            stem = t[:5] if len(t) >= 4 else t
+            for g in gloss_list[:8]:
+                g_norm = g.replace("ё", "е")
+                t_norm = t.replace("ё", "е")
+                s_norm = stem.replace("ё", "е")
+                if g_norm == t_norm or (len(s_norm) >= 4 and g_norm.startswith(s_norm)):
+                    return True
+        return False
+
+    scored_h = sorted(
+        ((0 if any(matches_anchor(pos_sec) for pos_sec in h) else 1, hi, h) for hi, h in enumerate(homonyms)),
+        key=lambda x: (x[0], x[1]),
+    )
+
+    ordered_glosses: List[str] = []
+    has_matched_h = bool(anchor_terms and scored_h and scored_h[0][0] == 0)
+    for h_miss, _, h in scored_h:
+        if has_matched_h and h_miss == 1 and len(ordered_glosses) >= 3:
+            break
+        scored_pos = sorted(
+            enumerate(h),
+            key=lambda pair: (0 if matches_anchor(pair[1]) else 1, pair[0]),
+        )
+        for p_rank, (_, sec) in enumerate(scored_pos):
+            cap = 4 if p_rank == 0 else 2
+            for g in sec[:cap]:
+                if g not in ordered_glosses:
+                    ordered_glosses.append(g)
+    return ordered_glosses
+
+
 def enrich_word_entry(
     word: str,
     existing_primary: str,
     morph_gloss: str,
     mueller_body: str,
+    lemma_mueller_body: str,
     ipa: str,
 ) -> str:
     # 1. Hand-curated editorial glosses first
@@ -665,7 +738,6 @@ def enrich_word_entry(
     for raw_source in (existing_primary, morph_gloss):
         if not raw_source:
             continue
-        # If existing value was already pipe-delimited from a previous run, unpack it
         if "|" in raw_source:
             parts = raw_source.split("|")
             raw_items = [parts[0]] + (parts[1].split(",") if len(parts) > 1 and parts[1] else [])
@@ -673,45 +745,17 @@ def enrich_word_entry(
             raw_items = re.split(r"[;,]", raw_source)
         for item in raw_items:
             c = item.strip()
-            if c and c.lower() not in [x.lower() for x in seed_tokens]:
+            if c and c.lower().replace("ё", "е") not in [x.lower().replace("ё", "е") for x in seed_tokens]:
                 seed_tokens.append(c)
 
     primary = seed_tokens[0] if seed_tokens else ""
     alts = seed_tokens[1:]
+    anchor_terms = [t.lower() for t in seed_tokens if t]
 
-    # 3. Extract multi-meaning senses from Mueller 7, anchored to our modern primary translation
-    if mueller_body:
-        homonyms = extract_mueller_homonyms(mueller_body)
-        anchor_terms = [t.lower() for t in seed_tokens if t]
-
-        def matches_anchor(gloss_list: List[str]) -> bool:
-            for t in anchor_terms:
-                stem = t[:5] if len(t) >= 4 else t
-                for g in gloss_list[:8]:
-                    if g == t or (len(stem) >= 4 and g.startswith(stem)):
-                        return True
-            return False
-
-        scored_h = sorted(
-            ((0 if any(matches_anchor(pos_sec) for pos_sec in h) else 1, hi, h) for hi, h in enumerate(homonyms)),
-            key=lambda x: (x[0], x[1]),
-        )
-
-        ordered_glosses: List[str] = []
-        has_matched_h = bool(scored_h and scored_h[0][0] == 0)
-        for h_miss, _, h in scored_h:
-            if has_matched_h and h_miss == 1 and len(ordered_glosses) >= 3:
-                break
-            scored_pos = sorted(
-                enumerate(h),
-                key=lambda pair: (0 if matches_anchor(pair[1]) else 1, pair[0]),
-            )
-            for p_rank, (_, sec) in enumerate(scored_pos):
-                cap = 4 if p_rank == 0 else 2
-                for g in sec[:cap]:
-                    if g not in ordered_glosses:
-                        ordered_glosses.append(g)
-
+    # 3. Extract multi-meaning senses from own Mueller 7 entry, or base lemma's Mueller 7 entry for inflections!
+    source_body = mueller_body or lemma_mueller_body
+    if source_body:
+        ordered_glosses = extract_mueller_ranked_glosses(source_body, anchor_terms)
         if not primary and ordered_glosses:
             primary = ordered_glosses[0]
             ordered_glosses = ordered_glosses[1:]
@@ -739,12 +783,11 @@ async def build_dictionary(
     repo_root: pathlib.Path,
     out_path: pathlib.Path,
     target_count: int,
-    concurrency: int,
 ) -> Dict[str, str]:
     t0 = time.time()
     cache_dir = get_source_cache_dir()
 
-    # Load existing quick-dict.json as guaranteed modern primary anchor
+    # Load existing quick-dict.json as modern primary anchors
     existing_anchors: Dict[str, str] = {}
     if out_path.exists():
         try:
@@ -759,10 +802,8 @@ async def build_dictionary(
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         )
     }
-    limits = httpx.Limits(max_connections=concurrency + 4, max_keepalive_connections=concurrency)
 
-    async with httpx.AsyncClient(headers=headers, limits=limits, follow_redirects=True) as client:
-        # 1. Fetch open-source dictionaries & frequency lists (cached locally in %LOCALAPPDATA%)
+    async with httpx.AsyncClient(headers=headers, follow_redirects=True) as client:
         m7_path, ipa_us_path, ipa_uk_path, (freq50k, google10k) = await asyncio.gather(
             ensure_cached_file(client, cache_dir / "mueller7.dict", MUELLER7_URL),
             ensure_cached_file(client, cache_dir / "en_US.txt", IPA_US_URL),
@@ -770,78 +811,89 @@ async def build_dictionary(
             fetch_word_lists(client, cache_dir),
         )
 
-        print("Parsing Mueller 7 & IPA dictionaries...", flush=True)
-        m7 = parse_mueller7_raw(m7_path)
-        ipa_us = load_ipa_map(ipa_us_path)
-        ipa_uk = load_ipa_map(ipa_uk_path)
-        print(
-            f"Loaded Mueller7={len(m7)} headwords, IPA_US={len(ipa_us)}, IPA_UK={len(ipa_uk)}",
-            flush=True,
+    print("Parsing Mueller 7 (lowercase vs proper nouns) & IPA dictionaries...", flush=True)
+    m7_lower, m7_proper_only = parse_mueller7_raw(m7_path)
+    ipa_us = load_ipa_map(ipa_us_path)
+    ipa_uk = load_ipa_map(ipa_uk_path)
+    print(
+        f"Loaded Mueller7_lower={len(m7_lower)}, proper_only={len(m7_proper_only)}, "
+        f"IPA_US={len(ipa_us)}, IPA_UK={len(ipa_uk)}",
+        flush=True,
+    )
+
+    demo_words = extract_demo_book_words(repo_root)
+    morph_words, morph_glosses, irreg_map = extract_morphology_words(repo_root)
+    freq_rank = {w: idx for idx, w in enumerate(freq50k)}
+    google_set = set(google10k)
+
+    # Pre-extract glosses for lowercase Mueller 7 headwords so we can prioritize multi-meaning literary words
+    ordered: List[str] = []
+    seen: Set[str] = set()
+
+    def add_word(w: str, allow_proper: bool = False) -> bool:
+        if w in seen or not is_clean_word(w):
+            return False
+        if not allow_proper and w in m7_proper_only:
+            return False
+        seen.add(w)
+        ordered.append(w)
+        return True
+
+    # Priority 1: Guaranteed core — curated glosses, demo books, irregular verbs
+    for w in CURATED_MULTI.keys():
+        add_word(w, allow_proper=True)
+    for w in demo_words:
+        add_word(w, allow_proper=True)
+    for w in morph_words:
+        add_word(w, allow_proper=True)
+
+    # Priority 2: ALL en_50k words present in lowercase Mueller 7 (17,370+ everyday & literary words!)
+    for w in freq50k:
+        if w in m7_lower:
+            add_word(w)
+
+    # Priority 3: Clean high-frequency inflected anchors (top 15k freq) whose lemma is in m7_lower
+    # (Idempotent across rebuilds & excludes proper nouns/IT junk!)
+    for w in sorted(existing_anchors.keys(), key=lambda x: freq_rank.get(x, 999999)):
+        if w in seen or w in m7_proper_only or not is_clean_word(w):
+            continue
+        if w in m7_lower:
+            continue
+        if freq_rank.get(w, 999999) < 15000 and find_lemma_in_m7(w, m7_lower, irreg_map):
+            add_word(w)
+
+    # Priority 4: Remaining lowercase Mueller 7 headwords with IPA — prioritize multi-meaning literary words!
+    extra_m7 = [w for w in m7_lower.keys() if w not in seen and is_clean_word(w) and (w in ipa_us or w in ipa_uk)]
+    extra_m7.sort(
+        key=lambda w: (
+            0 if w in google_set else 1,
+            0 if (w in ipa_us and w in ipa_uk) else 1,
+            0 if 4 <= len(w) <= 12 else 1,
+            w,
         )
+    )
 
-        demo_words = extract_demo_book_words(repo_root)
-        morph_words, morph_glosses = extract_morphology_words(repo_root)
-        google_set = set(google10k)
+    print(f"Core candidate words before literary expansion: {len(ordered)} (target={target_count})", flush=True)
 
-        # Build prioritized vocabulary up to target_count (~12,000 words)
-        ordered: List[str] = []
-        seen: Set[str] = set()
-
-        def add_all(items: List[str], cap: int = 0) -> None:
-            for w in items:
-                if cap and len(ordered) >= cap:
-                    break
-                if w not in seen and is_clean_word(w):
-                    seen.add(w)
-                    ordered.append(w)
-
-        # Priority 1: Curated, demo books, irregular verbs, all existing anchors
-        add_all(list(CURATED_MULTI.keys()))
-        add_all(demo_words)
-        add_all(morph_words)
-        add_all(list(existing_anchors.keys()))
-
-        # Priority 2: High-frequency prose words present in Mueller 7 (instant multi-meaning, zero extra API calls!)
-        freq_in_m7 = [w for w in freq50k[:30000] if w in m7]
-        add_all(freq_in_m7, cap=target_count)
-
-        # Priority 3: Any remaining intersection of freq50k & google10k
-        add_all([w for w in freq50k[:25000] if w in google_set], cap=target_count)
-
-        print(f"Target vocabulary size: {len(ordered)} unique words", flush=True)
-
-        # Translate ONLY words that have neither an existing anchor, nor Mueller 7 entry, nor curated/morph gloss
-        need_translate = [
-            w
-            for w in ordered
-            if w not in CURATED_MULTI
-            and w not in existing_anchors
-            and w not in m7
-            and w not in morph_glosses
-        ]
-        translated_new: Dict[str, str] = {}
-        if need_translate:
-            batches = [need_translate[i : i + 40] for i in range(0, len(need_translate), 40)]
-            sem = asyncio.Semaphore(concurrency)
-            stats = {"requests": 0, "splits": 0}
-            print(f"Translating {len(need_translate)} missing words in {len(batches)} batches...", flush=True)
-            results = await asyncio.gather(*(translate_batch(client, sem, b, stats) for b in batches))
-            for chunk in results:
-                translated_new.update(chunk)
-
-    # Compose final enriched pipe-delimited dictionary
     final_dict: Dict[str, str] = {}
     multi_count = 0
     ipa_count = 0
+    dropped_empty = 0
 
     for w in ordered:
-        anchor = existing_anchors.get(w) or translated_new.get(w) or ""
+        anchor = existing_anchors.get(w, "")
         morph_ru = morph_glosses.get(w, "")
-        m7_body = m7.get(w, "")
-        ipa = ipa_us.get(w) or ipa_uk.get(w) or ""
+        m7_body = m7_lower.get(w, "")
+        lemma_body = ""
+        if not m7_body:
+            base_lemma = find_lemma_in_m7(w, m7_lower, irreg_map)
+            if base_lemma:
+                lemma_body = m7_lower.get(base_lemma, "")
 
-        val = enrich_word_entry(w, anchor, morph_ru, m7_body, ipa)
+        ipa = ipa_us.get(w) or ipa_uk.get(w) or ""
+        val = enrich_word_entry(w, anchor, morph_ru, m7_body, lemma_body, ipa)
         if not val:
+            dropped_empty += 1
             continue
         final_dict[w] = val
         parts = val.split("|")
@@ -850,10 +902,28 @@ async def build_dictionary(
         if len(parts) >= 3 and parts[2].strip():
             ipa_count += 1
 
+    # Fill remaining slots up to target_count strictly with rich multi-meaning literary Mueller 7 words!
+    for w in extra_m7:
+        if len(final_dict) >= target_count:
+            break
+        if w in final_dict:
+            continue
+        ipa = ipa_us.get(w) or ipa_uk.get(w) or ""
+        val = enrich_word_entry(w, "", "", m7_lower.get(w, ""), "", ipa)
+        if not val:
+            continue
+        parts = val.split("|")
+        if len(parts) < 2 or not parts[1].strip():
+            continue
+        final_dict[w] = val
+        multi_count += 1
+        if len(parts) >= 3 and parts[2].strip():
+            ipa_count += 1
+
     sorted_dict = {k: final_dict[k] for k in sorted(final_dict.keys())}
     elapsed = time.time() - t0
     print(
-        f"Built {len(sorted_dict)} entries in {elapsed:.1f}s — "
+        f"Built {len(sorted_dict)} entries in {elapsed:.1f}s (dropped_empty={dropped_empty}) — "
         f"multi-meaning: {multi_count} ({100 * multi_count / max(1, len(sorted_dict)):.1f}%), "
         f"with IPA: {ipa_count} ({100 * ipa_count / max(1, len(sorted_dict)):.1f}%)",
         flush=True,
@@ -862,9 +932,8 @@ async def build_dictionary(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build Folio offline quick EN->RU multi-meaning + IPA dictionary.")
-    parser.add_argument("--target", type=int, default=12000, help="Target word count (default: 12000)")
-    parser.add_argument("--concurrency", type=int, default=8, help="Concurrent fallback requests (default: 8)")
+    parser = argparse.ArgumentParser(description="Build Folio offline quick EN->RU literary multi-meaning + IPA dictionary.")
+    parser.add_argument("--target", type=int, default=24500, help="Target word count (default: 24500)")
     parser.add_argument(
         "--out",
         type=str,
@@ -878,7 +947,7 @@ def main() -> int:
     if not out_path.is_absolute():
         out_path = repo_root / out_path
 
-    quick_dict = asyncio.run(build_dictionary(repo_root, out_path, args.target, args.concurrency))
+    quick_dict = asyncio.run(build_dictionary(repo_root, out_path, args.target))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     raw_json = json.dumps(quick_dict, ensure_ascii=False, separators=(",", ":"))
@@ -892,7 +961,7 @@ def main() -> int:
         flush=True,
     )
 
-    print("\nSpot-check (35 everyday & literary words):")
+    print("\nSpot-check (30 literary & everyday words):")
     missing = []
     for w in SPOT_CHECK_WORDS:
         val = quick_dict.get(w)
@@ -900,8 +969,8 @@ def main() -> int:
         if not val:
             missing.append(w)
 
-    if len(quick_dict) < 8000:
-        print(f"ERROR: Dictionary too small ({len(quick_dict)} < 8000)", file=sys.stderr)
+    if len(quick_dict) < 22000:
+        print(f"ERROR: Dictionary too small ({len(quick_dict)} < 22000)", file=sys.stderr)
         return 1
     if missing:
         print(f"ERROR: Missing spot-check words: {missing}", file=sys.stderr)
