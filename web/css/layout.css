@@ -214,7 +214,7 @@ body.is-reading .app-main {
 
 .library-hero {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 20px;
   flex-wrap: wrap;
@@ -223,6 +223,7 @@ body.is-reading .app-main {
 .library-hero__actions {
   display: flex;
   align-items: center;
+  align-self: center;
   gap: 10px;
   flex-shrink: 0;
 }
@@ -249,7 +250,7 @@ body.is-reading .app-main {
   margin-top: 6px;
   color: var(--ink-muted);
   font-size: 15px;
-  max-width: 540px;
+  max-width: none;
 }
 
 /* Upload Dropzone */

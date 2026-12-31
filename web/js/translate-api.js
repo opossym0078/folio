@@ -41,7 +41,8 @@ const POS_RU_MAP = {
   phrase: 'выражение',
 };
 
-// 1. Preloaded offline quick dictionary (web/data/quick-dict.json -> ~8,500 words in RAM)
+// 1. Preloaded offline quick dictionary (web/data/quick-dict.json -> ~12,000 rich entries in RAM)
+// Values: { main: string, alts: string[], ipa: string }
 const quickDictMap = new Map();
 let quickDictPromise = null;
 let quickDictLoaded = false;
@@ -138,27 +139,122 @@ function hasCyrillic(str) {
   return /[а-яА-ЯёЁ]/.test(String(str || ''));
 }
 
-function lookupRamQuickTranslation(analysis) {
+function parseQuickDictValue(rawVal) {
+  if (rawVal && typeof rawVal === 'object') {
+    const main = String(rawVal.main || rawVal.t || '').trim();
+    if (!main) return null;
+    const alts = Array.isArray(rawVal.alts)
+      ? rawVal.alts.map((s) => String(s || '').trim()).filter(Boolean)
+      : String(rawVal.a || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+    const ipa = String(rawVal.ipa || rawVal.p || '').trim();
+    return { main, alts, ipa };
+  }
+  const str = String(rawVal || '').trim();
+  if (!str) return null;
+  if (!str.includes('|')) {
+    return { main: str, alts: [], ipa: '' };
+  }
+  const parts = str.split('|');
+  const main = (parts[0] || '').trim();
+  if (!main) return null;
+  const alts = (parts[1] || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const ipa = (parts[2] || '').trim();
+  return { main, alts, ipa };
+}
+
+function getQuickDictEntry(word) {
+  if (!word) return null;
+  return quickDictMap.get(word) || null;
+}
+
+function lookupRamQuickDetails(analysis) {
   const clean = analysis.clean;
   const lemma = analysis.lemma;
 
-  if (clean && chapterQuickCache.has(clean)) return chapterQuickCache.get(clean);
-  if (clean && quickDictMap.has(clean)) return quickDictMap.get(clean);
-  if (lemma && lemma !== clean && chapterQuickCache.has(lemma)) return chapterQuickCache.get(lemma);
-  if (lemma && lemma !== clean && quickDictMap.has(lemma)) return quickDictMap.get(lemma);
+  const cleanEntry = getQuickDictEntry(clean);
+  const lemmaEntry = lemma && lemma !== clean ? getQuickDictEntry(lemma) : null;
 
-  for (const cand of analysis.candidateLemmas || []) {
-    if (cand && chapterQuickCache.has(cand)) return chapterQuickCache.get(cand);
-    if (cand && quickDictMap.has(cand)) return quickDictMap.get(cand);
+  let candidateEntry = null;
+  if (!cleanEntry && !lemmaEntry) {
+    for (const cand of analysis.candidateLemmas || []) {
+      const hit = getQuickDictEntry(cand);
+      if (hit) {
+        candidateEntry = hit;
+        break;
+      }
+    }
   }
 
-  if (lemma && Object.prototype.hasOwnProperty.call(IRREGULAR_VERBS, lemma) && IRREGULAR_VERBS[lemma].ru) {
-    return IRREGULAR_VERBS[lemma].ru;
+  const chapterClean = clean && chapterQuickCache.has(clean) ? chapterQuickCache.get(clean) : '';
+  const chapterLemma =
+    lemma && lemma !== clean && chapterQuickCache.has(lemma) ? chapterQuickCache.get(lemma) : '';
+
+  const irregRu =
+    (lemma && Object.prototype.hasOwnProperty.call(IRREGULAR_VERBS, lemma) && IRREGULAR_VERBS[lemma].ru) ||
+    (clean && Object.prototype.hasOwnProperty.call(IRREGULAR_VERBS, clean) && IRREGULAR_VERBS[clean].ru) ||
+    '';
+
+  let primary =
+    cleanEntry?.main ||
+    chapterClean ||
+    lemmaEntry?.main ||
+    chapterLemma ||
+    candidateEntry?.main ||
+    '';
+
+  const rawAlts = [];
+  if (cleanEntry?.alts?.length) rawAlts.push(...cleanEntry.alts);
+  if (chapterClean && primary && chapterClean.toLowerCase() !== primary.toLowerCase()) {
+    rawAlts.push(chapterClean);
   }
-  if (clean && Object.prototype.hasOwnProperty.call(IRREGULAR_VERBS, clean) && IRREGULAR_VERBS[clean].ru) {
-    return IRREGULAR_VERBS[clean].ru;
+  // For inflected forms (e.g. stood -> stand), enrich with base lemma's rich Russian meanings at t = 0ms!
+  if (lemmaEntry) {
+    if (lemmaEntry.main) rawAlts.push(lemmaEntry.main);
+    if (lemmaEntry.alts?.length) rawAlts.push(...lemmaEntry.alts);
   }
-  return '';
+  if (candidateEntry?.alts?.length) rawAlts.push(...candidateEntry.alts);
+  if (irregRu) {
+    const irregParts = irregRu.split(/[;,]/).map((s) => s.trim()).filter(Boolean);
+    if (!primary && irregParts.length > 0) {
+      primary = irregParts[0];
+      rawAlts.push(...irregParts.slice(1));
+    } else {
+      rawAlts.push(...irregParts);
+    }
+  }
+
+  // Deduplicate alts against primary (treating е/ё as equivalent)
+  const normRu = (s) => String(s || '').trim().toLowerCase().replace(/ё/g, 'е');
+  const primaryNorm = normRu(primary);
+  const quickAlts = [];
+  const seen = new Set(primaryNorm ? [primaryNorm] : []);
+  for (const item of rawAlts) {
+    const trimmed = String(item || '').trim();
+    const norm = normRu(trimmed);
+    if (!trimmed || seen.has(norm)) continue;
+    seen.add(norm);
+    quickAlts.push(trimmed);
+    if (quickAlts.length >= 4) break;
+  }
+
+  // Prefer exact IPA of clicked word form (never copy stand's /stænd/ onto stood!)
+  const ipa = cleanEntry?.ipa || (!lemmaEntry && candidateEntry && analysis.clean === analysis.lemma ? candidateEntry.ipa : '') || '';
+
+  return {
+    quickTranslation: primary,
+    quickAlts,
+    ipa,
+  };
+}
+
+function lookupRamQuickTranslation(analysis) {
+  return lookupRamQuickDetails(analysis).quickTranslation;
 }
 
 // ---------------------------------------------------------------------------
@@ -515,16 +611,28 @@ function enrichLookupResult(rawData, analysis, contextSentence = '') {
     }
   }
 
+  const ramDetails = lookupRamQuickDetails(analysis);
+
   let quickTranslation = String(rawData?.quickTranslation || '').trim();
   if (!quickTranslation) {
     const firstTr = meanings.find((m) => m.translations.length > 0)?.translations[0];
     if (firstTr) quickTranslation = firstTr;
-    else {
-      const ramFallback = lookupRamQuickTranslation(analysis);
-      if (ramFallback) quickTranslation = ramFallback;
-      else if (verbGrammar?.ruGloss) quickTranslation = verbGrammar.ruGloss;
+    else if (ramDetails.quickTranslation) quickTranslation = ramDetails.quickTranslation;
+    else if (verbGrammar?.ruGloss) quickTranslation = verbGrammar.ruGloss;
+  }
+
+  const allMeaningTrs = [];
+  for (const m of meanings) {
+    for (const t of m.translations || []) {
+      allMeaningTrs.push(t);
     }
   }
+  const quickAlts = dedupeStrings(
+    [...allMeaningTrs, ...ramDetails.quickAlts].filter(
+      (t) => String(t || '').trim().toLowerCase() !== quickTranslation.toLowerCase()
+    ),
+    4
+  );
 
   const partOfSpeechPrimary =
     rawData?.partOfSpeechPrimary ||
@@ -532,7 +640,12 @@ function enrichLookupResult(rawData, analysis, contextSentence = '') {
     analysis.posHint ||
     '';
 
-  const phonetic = rawData?.phonetic || rawData?.phonetics?.us || rawData?.phonetics?.uk || '';
+  const phonetic =
+    rawData?.phonetic ||
+    rawData?.phonetics?.us ||
+    rawData?.phonetics?.uk ||
+    ramDetails.ipa ||
+    '';
   const phonetics = {
     us: rawData?.phonetics?.us || phonetic,
     uk: rawData?.phonetics?.uk || phonetic,
@@ -561,6 +674,7 @@ function enrichLookupResult(rawData, analysis, contextSentence = '') {
     audioUrl: rawData?.audioUrl || null,
     audioUrls: rawData?.audioUrls || { us: rawData?.audioUrl || null, uk: null },
     quickTranslation,
+    quickAlts,
     contextualHint,
     partOfSpeechPrimary,
     partOfSpeechPrimaryRu: partOfSpeechPrimary ? posToRu(partOfSpeechPrimary) : '',
@@ -599,8 +713,9 @@ export function preloadQuickDict() {
       const data = await res.json();
       if (data && typeof data === 'object') {
         for (const [key, val] of Object.entries(data)) {
-          if (typeof val === 'string' && val.trim()) {
-            quickDictMap.set(key.toLowerCase(), val.trim());
+          const parsed = parseQuickDictValue(val);
+          if (parsed) {
+            quickDictMap.set(key.toLowerCase(), parsed);
           }
         }
         quickDictLoaded = true;
@@ -633,8 +748,8 @@ export function getQuickWordSync(rawWord) {
     };
   }
 
-  // 2. Check RAM quick caches (chapterQuickCache -> quickDictMap -> lemma -> irregular verb gloss)
-  const quickTranslation = lookupRamQuickTranslation(analysis);
+  // 2. Check RAM quick caches (quickDictMap -> chapterQuickCache -> lemma -> irregular verb gloss)
+  const { quickTranslation, quickAlts, ipa } = lookupRamQuickDetails(analysis);
   if (!quickTranslation) {
     return null;
   }
@@ -650,6 +765,22 @@ export function getQuickWordSync(rawWord) {
   const contextualHint =
     analysis.formNote || (partOfSpeechPrimary ? posToRu(partOfSpeechPrimary) : '');
 
+  // Seed a lightweight meanings entry so alt-translation collectors render rich senses at t = 0ms
+  const seededTranslations = dedupeStrings([quickTranslation, ...quickAlts], 6);
+  const seededMeanings =
+    seededTranslations.length > 0
+      ? [
+          {
+            partOfSpeech: partOfSpeechPrimary || 'other',
+            partOfSpeechRu: partOfSpeechPrimary ? posToRu(partOfSpeechPrimary) : 'слово',
+            translations: seededTranslations,
+            definitions: [],
+            synonyms: [],
+            antonyms: [],
+          },
+        ]
+      : [];
+
   return {
     original: analysis.original,
     query: analysis.clean,
@@ -660,14 +791,15 @@ export function getQuickWordSync(rawWord) {
     formNote: analysis.formNote || null,
     isIrregular: Boolean(analysis.isIrregular || verbGrammar?.isIrregular),
     quickTranslation,
+    quickAlts,
     contextualHint,
     partOfSpeechPrimary,
     partOfSpeechPrimaryRu: partOfSpeechPrimary ? posToRu(partOfSpeechPrimary) : '',
-    phonetic: '',
-    phonetics: { us: '', uk: '' },
+    phonetic: ipa,
+    phonetics: { us: ipa, uk: ipa },
     audioUrl: null,
     audioUrls: { us: null, uk: null },
-    meanings: [],
+    meanings: seededMeanings,
     examples: [],
     phrasalVerbs,
     grammar: {

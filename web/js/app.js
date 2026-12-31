@@ -649,7 +649,7 @@ function renderSettingsPaneHTML(tab) {
   const modelPlaceholder =
     s.aiProvider === 'openai'
       ? 'gpt-4o-mini'
-      : 'Авто-цепочка: gemini-3.5-flash-lite → 3.1 → gemma-4';
+      : 'Авто: 3.5 Lite → 3.1 → Gemma 4';
   const fallbackChainHint = `Резерв Gemini: ${GEMINI_FALLBACK_MODELS.join(' → ')} · ключ хранится только в localStorage`;
 
   return `
@@ -667,8 +667,8 @@ function renderSettingsPaneHTML(tab) {
         </div>
       ` : ''}
 
-      <div class="setting-inline-row" style="align-items: flex-end;">
-        <div class="setting-row setting-row--stack" style="flex: 0 1 190px; min-width: 150px;">
+      <div class="settings-ai-grid">
+        <div class="setting-row setting-row--stack">
           <label class="setting-label" for="set-ai-provider">AI-провайдер</label>
           <select id="set-ai-provider" class="setting-select">
             <option value="none" ${s.aiProvider === 'none' ? 'selected' : ''}>Отключён</option>
@@ -677,7 +677,7 @@ function renderSettingsPaneHTML(tab) {
           </select>
         </div>
 
-        <div class="setting-row setting-row--stack" id="settings-ai-model-wrap" style="flex: 1 1 220px; min-width: 180px;" ${showAiFields ? '' : 'hidden'}>
+        <div class="setting-row setting-row--stack" id="settings-ai-model-wrap" ${showAiFields ? '' : 'hidden'}>
           <label class="setting-label" for="set-ai-model">Модель (необязательно)</label>
           <input id="set-ai-model" class="setting-input" type="text"
             placeholder="${escapeAttr(modelPlaceholder)}"
@@ -904,7 +904,7 @@ function bindSettingsPaneEvents(pane, modal) {
       aiModelInput.placeholder =
         aiProvider === 'openai'
           ? 'gpt-4o-mini'
-          : 'Авто-цепочка: gemini-3.5-flash-lite → 3.1 → gemma-4';
+          : 'Авто: 3.5 Lite → 3.1 → Gemma 4';
     }
     if (aiChainHint) {
       const isGemini = aiProvider === 'gemini' || (aiProvider === 'none' && serverAi);

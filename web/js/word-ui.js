@@ -268,10 +268,20 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
   activeDetailPromise = lookupWord(rawWord, currentContext.sentence)
     .then(async (fullResult) => {
       if (seq !== lookupSeq) return null;
-      const prevQuick = activeWordData?.quickTranslation || '';
+
+      const prevData = activeWordData || {};
+      const prevQuick = prevData.quickTranslation || '';
+      const prevQuickAlts = Array.isArray(prevData.quickAlts) ? prevData.quickAlts : [];
+      const hadQuickTranslation = Boolean(prevQuick);
+      const hadQuickAlts = collectAltTranslations(prevData, prevQuick).length > 0;
+      const hadIpa = Boolean(prevData.phonetic || prevData.phonetics?.us || prevData.phonetics?.uk);
+
       const merged = enrichLookupData(fullResult, morph, rawWord);
       if (!merged.quickTranslation && prevQuick) {
         merged.quickTranslation = prevQuick;
+      }
+      if ((!Array.isArray(merged.quickAlts) || merged.quickAlts.length === 0) && prevQuickAlts.length > 0) {
+        merged.quickAlts = prevQuickAlts;
       }
       activeWordData = merged;
       activeDetailsLoaded = true;
@@ -288,8 +298,28 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
       }
 
       if (activeState === 'compact' && !popover.hidden) {
-        renderCompactPopover(popover);
-        if (activeAnchorEl) positionPopover(popover, activeAnchorEl, false);
+        const nextAlts = collectAltTranslations(activeWordData, activeWordData.quickTranslation || '');
+        const needsRerender = !hadQuickTranslation || (!hadQuickAlts && nextAlts.length > 0);
+        if (needsRerender) {
+          renderCompactPopover(popover);
+          if (activeAnchorEl) positionPopover(popover, activeAnchorEl, false);
+        } else {
+          // Keep compact popover rock-steady with ZERO visual jump/flicker
+          syncSavedButtonsInPopover(popover);
+          if (!hadIpa) {
+            const nextIpa = activeWordData.phonetic || activeWordData.phonetics?.us || activeWordData.phonetics?.uk || '';
+            if (nextIpa) {
+              const titleGroup = popover.querySelector('.word-popover__title-group');
+              let ipaEl = titleGroup?.querySelector('.word-popover__ipa');
+              if (!ipaEl && titleGroup) {
+                ipaEl = document.createElement('div');
+                ipaEl.className = 'word-popover__ipa';
+                titleGroup.appendChild(ipaEl);
+              }
+              if (ipaEl) ipaEl.textContent = nextIpa;
+            }
+          }
+        }
       } else if (activeState === 'expanded' && !popover.hidden) {
         renderExpandedPopover(popover);
         if (!isCenteredMode && activeAnchorEl) {
@@ -742,6 +772,19 @@ function renderMeaningsTabHTML(data) {
   const extraExamples = (Array.isArray(data.examples) ? data.examples : []).filter(
     (ex) => ex?.en && !renderedExampleEns.has(ex.en.trim().toLowerCase())
   );
+
+  const hasAnyDefs = meanings.some((m) => Array.isArray(m.definitions) && m.definitions.length > 0);
+  if (!activeDetailsLoaded && !hasAnyDefs && extraExamples.length === 0) {
+    parts.push(`
+      <section class="drawer-section">
+        <h3 class="drawer-section__title">Загружаем определения и примеры...</h3>
+        <div class="meaning-group">
+          <div class="shimmer" style="height: 14px; width: 90%;"></div>
+          <div class="shimmer" style="height: 40px; width: 100%;"></div>
+        </div>
+      </section>
+    `);
+  }
 
   if (extraExamples.length > 0) {
     parts.push(`
@@ -1551,19 +1594,33 @@ function normalizeVerbGrammar(v) {
 }
 
 function collectAltTranslations(data, quickTr) {
-  const primaryNorm = String(quickTr || '').trim().toLowerCase();
-  const seen = new Set([primaryNorm]);
+  const primaryParts = String(quickTr || '')
+    .split(/[,;]/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const seen = new Set([String(quickTr || '').trim().toLowerCase(), ...primaryParts]);
   const out = [];
 
-  for (const m of data.meanings || []) {
+  const pushTerm = (raw) => {
+    const clean = String(raw || '').trim();
+    const lower = clean.toLowerCase();
+    if (clean && !seen.has(lower)) {
+      seen.add(lower);
+      out.push(clean);
+    }
+  };
+
+  if (Array.isArray(data?.quickAlts)) {
+    for (const alt of data.quickAlts) {
+      pushTerm(alt);
+      if (out.length >= 4) return out;
+    }
+  }
+
+  for (const m of data?.meanings || []) {
     for (const tr of m.translations || []) {
-      const clean = String(tr || '').trim();
-      const lower = clean.toLowerCase();
-      if (clean && !seen.has(lower)) {
-        seen.add(lower);
-        out.push(clean);
-        if (out.length >= 3) return out;
-      }
+      pushTerm(tr);
+      if (out.length >= 4) return out;
     }
   }
   return out;
