@@ -51,10 +51,10 @@
 }
 
 .brand-wordmark {
-  font-family: var(--font-literata);
+  font-family: var(--font-heading);
   font-size: 21px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
   line-height: 1;
 }
 
@@ -236,7 +236,7 @@ body.is-reading .app-main {
 }
 
 .library-hero__title {
-  font-family: var(--font-literata);
+  font-family: var(--font-heading);
   font-size: clamp(26px, 3.2vw, 34px);
   font-weight: 600;
   letter-spacing: -0.02em;
@@ -379,7 +379,7 @@ body.is-reading .app-main {
 }
 
 .upload-hero__title {
-  font-family: var(--font-literata);
+  font-family: var(--font-heading);
   font-size: clamp(26px, 3.2vw, 34px);
   font-weight: 600;
   letter-spacing: -0.02em;
@@ -408,8 +408,10 @@ body.is-reading .app-main {
 }
 
 .upload-dropzone--hero .upload-dropzone__title {
-  font-family: var(--font-literata);
+  font-family: var(--font-heading);
   font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
 }
 
 .upload-formats-section {
@@ -533,9 +535,10 @@ body.is-reading .app-main {
 }
 
 .continue-card__title {
-  font-family: var(--font-literata);
+  font-family: var(--font-heading);
   font-size: 22px;
   font-weight: 600;
+  letter-spacing: -0.02em;
   line-height: 1.25;
   color: var(--ink);
 }
@@ -582,9 +585,10 @@ body.is-reading .app-main {
 }
 
 .library-section-title {
-  font-family: var(--font-literata);
+  font-family: var(--font-heading);
   font-size: 21px;
   font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--ink);
   display: flex;
   align-items: center;
@@ -804,10 +808,12 @@ body.is-reading .app-main {
   padding: 0 2px;
 }
 
-.book-card__title {
-  font-family: var(--font-literata);
+.book-card__title,
+.book-card__meta-title {
+  font-family: var(--font-heading);
   font-size: 15.5px;
   font-weight: 600;
+  letter-spacing: -0.015em;
   line-height: 1.3;
   color: var(--ink);
   display: -webkit-box;

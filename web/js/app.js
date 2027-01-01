@@ -923,7 +923,7 @@ export function openSettingsModal(initialTab = null) {
   if (!modal || !backdrop) return;
 
   closeContextMenu();
-  if (initialTab && ['appearance', 'reading', 'lexilab', 'advanced'].includes(initialTab)) {
+  if (initialTab && ['appearance', 'typography', 'reading', 'lexilab', 'advanced'].includes(initialTab)) {
     activeSettingsTab = initialTab;
   }
 
@@ -969,7 +969,18 @@ function renderSettingsModalShell(modal) {
               <line x1="21" y1="12" x2="23" y2="12"/>
             </svg>
           </span>
-          <span>Внешний вид</span>
+          <span>Оформление</span>
+        </button>
+
+        <button type="button" class="settings-nav__item ${activeSettingsTab === 'typography' ? 'is-active' : ''}" data-settings-tab="typography" role="tab">
+          <span class="settings-nav__icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 7 4 4 20 4 20 7"/>
+              <line x1="9" y1="20" x2="15" y2="20"/>
+              <line x1="12" y1="4" x2="12" y2="20"/>
+            </svg>
+          </span>
+          <span>Типографика</span>
         </button>
 
         <button type="button" class="settings-nav__item ${activeSettingsTab === 'reading' ? 'is-active' : ''}" data-settings-tab="reading" role="tab">
@@ -1049,16 +1060,20 @@ function buildSettingsPaneBodyHTML(tab) {
 
   if (tab === 'appearance') {
     const activeTheme = resolveThemeObj(s.theme).id;
-    const activeFont = resolveFontObj(s.fontFamily).id;
-    const activeAlign = s.textAlign === 'justify' ? 'justify' : 'left';
     const activeTexture = PAPER_TEXTURES.some((t) => t.id === s.paperTexture)
       ? s.paperTexture
       : (DEFAULT_SETTINGS.paperTexture || 'parchment');
 
+    const textureCards = [
+      { id: 'none', label: 'Чистый фон', sub: 'Без текстуры', swatchMod: '' },
+      { id: 'paper', label: 'Книжная бумага', sub: 'Лёгкое зерно', swatchMod: 'texture-card__swatch--paper' },
+      { id: 'parchment', label: 'Пергамент', sub: 'Тёплый свиток', swatchMod: 'texture-card__swatch--parchment' },
+    ];
+
     return `
       <div class="settings-pane__header">
-        <h3 class="settings-pane__title">Внешний вид</h3>
-        <p class="settings-pane__desc">6 тем бумаги, фактура, 7 книжных шрифтов и выравнивание текста</p>
+        <h3 class="settings-pane__title">Оформление</h3>
+        <p class="settings-pane__desc">6 книжных тем бумаги и тактильная фактура листа</p>
       </div>
 
       <div class="settings-live-preview settings-live-preview--${escapeAttr(activeTheme)}" id="settings-live-preview">
@@ -1069,22 +1084,8 @@ function buildSettingsPaneBodyHTML(tab) {
       </div>
 
       <div class="settings-card">
-        <div class="settings-style-row">
-          <div class="settings-card__title" style="margin: 0;">Тема страницы</div>
-          <div class="settings-style-group">
-            <span class="settings-inline-label">Фактура</span>
-            <div class="settings-texture-group" role="radiogroup" aria-label="Фактура бумаги">
-              ${PAPER_TEXTURES.map(
-                (tex) => `
-                <button type="button" class="texture-pill ${activeTexture === tex.id ? 'is-active' : ''}" data-set-texture="${escapeAttr(tex.id)}">
-                  ${escapeHtml(tex.name)}
-                </button>
-              `
-              ).join('')}
-            </div>
-          </div>
-        </div>
-        <div class="theme-swatches" role="radiogroup" aria-label="Тема оформления">
+        <div class="settings-card__title">Тема страницы</div>
+        <div class="theme-swatches theme-swatches--grid" role="radiogroup" aria-label="Тема оформления">
           ${THEMES.map(
             (t) => `
             <button type="button" class="theme-swatch theme-swatch--${escapeAttr(t.id)} ${activeTheme === t.id ? 'is-active' : ''}" data-set-theme="${escapeAttr(t.id)}">
@@ -1097,15 +1098,54 @@ function buildSettingsPaneBodyHTML(tab) {
       </div>
 
       <div class="settings-card">
+        <div class="settings-card__title">Фактура бумаги</div>
+        <div class="texture-cards" role="radiogroup" aria-label="Фактура бумаги">
+          ${textureCards
+            .map(
+              (tc) => `
+              <button type="button" class="texture-card ${activeTexture === tc.id ? 'is-active' : ''}" data-set-texture="${escapeAttr(tc.id)}">
+                <span class="texture-card__swatch ${tc.swatchMod}" aria-hidden="true"></span>
+                <span class="texture-card__text">
+                  <span class="texture-card__label">${escapeHtml(tc.label)}</span>
+                  <span class="texture-card__sub">${escapeHtml(tc.sub)}</span>
+                </span>
+              </button>
+            `
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  if (tab === 'typography') {
+    const activeTheme = resolveThemeObj(s.theme).id;
+    const activeFont = resolveFontObj(s.fontFamily).id;
+    const activeAlign = s.textAlign === 'justify' ? 'justify' : 'left';
+
+    return `
+      <div class="settings-pane__header">
+        <h3 class="settings-pane__title">Типографика</h3>
+        <p class="settings-pane__desc">Шрифт книги, выравнивание и параметры набора текста</p>
+      </div>
+
+      <div class="settings-live-preview settings-live-preview--${escapeAttr(activeTheme)}" id="settings-live-preview">
+        <div class="settings-live-preview__label">Предпросмотр</div>
+        <p class="settings-live-preview__text" lang="en">
+          “She <span class="settings-live-preview__word">stood</span> by the window and looked out across the quiet autumn garden beyond the stone wall.”
+        </p>
+      </div>
+
+      <div class="settings-card">
         <div class="settings-font-row">
-          <div class="settings-card__title" style="margin: 0;">Типографика</div>
+          <div class="settings-card__title" style="margin: 0;">Шрифт книги</div>
           <div class="settings-align-group" role="radiogroup" aria-label="Выравнивание текста">
-            <button type="button" class="align-pill ${activeAlign === 'left' ? 'is-active' : ''}" data-set-align="left">По левому</button>
+            <button type="button" class="align-pill ${activeAlign === 'left' ? 'is-active' : ''}" data-set-align="left">По левому краю</button>
             <button type="button" class="align-pill ${activeAlign === 'justify' ? 'is-active' : ''}" data-set-align="justify">По ширине</button>
           </div>
         </div>
 
-        <div class="font-pills">
+        <div class="font-pills font-pills--grid">
           ${FONTS.map(
             (f) => `
             <button type="button" class="font-pill ${activeFont === f.id ? 'is-active' : ''}" data-set-font="${escapeAttr(f.id)}" style="font-family: ${escapeAttr(f.cssVar)}">
@@ -1114,11 +1154,14 @@ function buildSettingsPaneBodyHTML(tab) {
           `
           ).join('')}
         </div>
+      </div>
 
+      <div class="settings-card">
+        <div class="settings-card__title">Параметры набора</div>
         <div class="settings-sliders-grid">
           <div class="setting-row setting-row--stack">
             <div class="setting-row__head">
-              <label class="setting-label" for="set-font-size">Размер</label>
+              <label class="setting-label" for="set-font-size">Размер шрифта</label>
               <span class="setting-value" id="val-font-size">${s.fontSize} px</span>
             </div>
             <input id="set-font-size" class="setting-slider" type="range" min="14" max="28" step="1" value="${s.fontSize}">
@@ -1126,7 +1169,7 @@ function buildSettingsPaneBodyHTML(tab) {
 
           <div class="setting-row setting-row--stack">
             <div class="setting-row__head">
-              <label class="setting-label" for="set-line-height">Интервал</label>
+              <label class="setting-label" for="set-line-height">Интервал строк</label>
               <span class="setting-value" id="val-line-height">${Number(s.lineHeight).toFixed(2)}</span>
             </div>
             <input id="set-line-height" class="setting-slider" type="range" min="1.4" max="2.2" step="0.05" value="${s.lineHeight}">
@@ -1134,7 +1177,7 @@ function buildSettingsPaneBodyHTML(tab) {
 
           <div class="setting-row setting-row--stack">
             <div class="setting-row__head">
-              <label class="setting-label" for="set-content-width">Ширина</label>
+              <label class="setting-label" for="set-content-width">Ширина колонки</label>
               <span class="setting-value" id="val-content-width">${s.contentWidth} px</span>
             </div>
             <input id="set-content-width" class="setting-slider" type="range" min="540" max="920" step="20" value="${s.contentWidth}">

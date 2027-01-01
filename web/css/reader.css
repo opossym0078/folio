@@ -388,9 +388,10 @@ body.is-focus .reader-stage--paginated {
 }
 
 .aa-popover__title {
-  font-family: var(--font-literata);
+  font-family: var(--font-heading);
   font-size: 16px;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.02em;
   color: var(--ink);
 }
 
@@ -799,7 +800,7 @@ html[data-align="justify"] .reader-para {
 }
 
 .reader-body--paginated .para-tr-btn {
-  left: -26px;
+  left: 0;
   right: auto;
   width: 22px;
   height: 22px;
@@ -933,11 +934,11 @@ html[data-align="justify"] .reader-para {
   overflow: hidden;
 }
 
-/* Subtle Theme-Matched Hardcover Board Shell (responds to --reader-width) */
+/* Subtle Theme-Matched Hardcover Board Shell (0.0px dead-center, responds to --reader-width) */
 .book-hardcover {
   position: relative;
-  width: min(calc(var(--reader-width, 700px) * 1.92), calc(100vw - 32px));
-  max-width: calc(100vw - 32px);
+  width: min(calc(var(--reader-width, 700px) * 1.92), 100%);
+  max-width: 100%;
   height: 100%;
   flex: 1 1 0%;
   min-height: 0;
@@ -1054,9 +1055,17 @@ html[data-align="justify"] .reader-para {
   background: var(--surface);
   border-radius: 5px;
   overflow: hidden;
-  padding: 36px 52px calc(28px + var(--reader-size, 19px) * 1.05);
+  padding: 36px 42px calc(28px + var(--reader-size, 19px) * 1.05);
   box-sizing: border-box;
   scrollbar-width: none;
+}
+
+/* Strict Inner Content-Box Clip Mask (prevents off-screen columns bleeding into margins) */
+.reader-spread-mask {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  position: relative;
 }
 
 .reader-paginated-viewport::-webkit-scrollbar {
@@ -1146,7 +1155,12 @@ html[data-theme="night"][data-texture="parchment"] .reader-paginated-viewport::b
   column-width: var(--page-col-width, var(--reader-width));
   column-gap: var(--page-gap, 72px);
   column-fill: auto;
+  transition: transform 280ms var(--ease-out-expo);
   will-change: transform;
+}
+
+.reader-body--paginated.is-no-transition {
+  transition: none !important;
 }
 
 .reader-body--paginated .reader-chapter-header {
@@ -1155,6 +1169,7 @@ html[data-theme="night"][data-texture="parchment"] .reader-paginated-viewport::b
 }
 
 .reader-body--paginated .reader-para-wrap {
+  padding-left: 28px;
   margin-bottom: 0.95em;
 }
 
@@ -1186,14 +1201,14 @@ html[data-theme="night"][data-texture="parchment"] .reader-paginated-viewport::b
   letter-spacing: 0.02em;
 }
 
-/* Clean Invisible Outer Edge Tap / Grab-Drag Zones */
+/* Clean Invisible Outer Edge Tap / Click Zones (strictly outside .reader-spread-mask) */
 .book-edge-zone {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 42px;
+  width: 34px;
   z-index: 9;
-  cursor: grab;
+  cursor: pointer;
   background: transparent;
   border: none;
   padding: 0;
@@ -1210,33 +1225,6 @@ html[data-theme="night"][data-texture="parchment"] .reader-paginated-viewport::b
 
 .book-edge-zone:hover {
   background: rgba(128, 120, 110, 0.055);
-}
-
-/* 60fps HiDPI Canvas Paper-Curl Overlay */
-.book-curl-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 16;
-  display: block;
-  border-radius: inherit;
-}
-
-.reader-body.is-curl-hidden {
-  visibility: hidden;
-}
-
-.reader-paginated-viewport.is-curling,
-.reader-paginated-viewport.is-curling * {
-  cursor: grabbing !important;
-  user-select: none !important;
-  -webkit-user-select: none !important;
-}
-
-.reader-paginated-viewport.is-curling .book-page-numbers {
-  visibility: hidden;
 }
 
 /* --------------------------------------------------------------------------
@@ -1273,6 +1261,10 @@ html[data-theme="night"][data-texture="parchment"] .reader-paginated-viewport::b
     border-radius: 0;
     background: transparent;
     padding: 18px 20px calc(22px + var(--reader-size, 19px) * 1.05);
+  }
+
+  .book-edge-zone {
+    width: 18px;
   }
 }
 
@@ -1347,8 +1339,12 @@ html[data-theme="night"][data-texture="parchment"] .reader-paginated-viewport::b
     opacity: 0.65;
   }
 
+  .reader-body--paginated .reader-para-wrap {
+    padding-left: 26px;
+  }
+
   .reader-body--paginated .reader-para {
-    padding-left: 24px;
+    padding-left: 0;
   }
 
   .reader-body--paginated .para-tr-btn {

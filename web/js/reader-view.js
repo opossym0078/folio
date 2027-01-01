@@ -21,7 +21,6 @@ import {
 import { translateText, prewarmChapterWords } from './translate-api.js';
 import { speakSentence, stopSpeech } from './tts.js';
 import { normalizeWord, analyzeWordForm } from './morphology.js';
-import { BookCurlController, snapshotSpreadPages } from './page-curl.js';
 import {
   openWordPopover,
   closeWordPopover,
@@ -40,8 +39,6 @@ let totalPages = 1;
 let totalCols = 1;
 let columnsPerSpread = 1;
 let spreadStride = 0;
-let curlController = null;
-let pendingTurn = null;
 let dockPeekTimer = null;
 let lastVpSize = { w: 0, h: 0 };
 let readingMode = 'scroll';
@@ -64,6 +61,8 @@ let scrollSaveTimer = null;
 let selectionTimer = null;
 let resizeObserver = null;
 let activeSelectionText = '';
+let touchStartX = 0;
+let touchStartY = 0;
 
 /* =========================================================================
  * Public Lifecycle
@@ -148,12 +147,19 @@ export function getReaderContextActions() {
   };
 }
 
+function syncPaginatedHtmlClass() {
+  document.documentElement.classList.toggle(
+    'is-paginated-mode',
+    Boolean(active && readingMode === 'paginated')
+  );
+}
+
 export function closeReaderView() {
   if (!active) return;
   active = false;
   tocOpen = false;
 
-  destroyCurlController();
+  syncPaginatedHtmlClass();
   clearDockPeekTimer();
   const hoverZone = document.getElementById('focus-dock-hover');
   if (hoverZone) {
@@ -720,7 +726,6 @@ function renderCurrentChapter(options = {}) {
 
   closeWordPopover();
   hideSelectionBar();
-  destroyCurlController();
 
   if (resizeObserver) {
     resizeObserver.disconnect();
@@ -736,6 +741,7 @@ function renderCurrentChapter(options = {}) {
     subtitleEl.textContent = chapter?.title || `Глава ${chapterIndex + 1}`;
   }
 
+  syncPaginatedHtmlClass();
   stage.classList.toggle('reader-stage--paginated', readingMode === 'paginated');
 
   const contentHTML = buildChapterContentHTML(chapter, chapterIndex, chapters.length);
@@ -747,13 +753,14 @@ function renderCurrentChapter(options = {}) {
           title="Предыдущий разворот" role="button" tabindex="-1" aria-label="Предыдущий разворот"></div>
 
         <div class="reader-paginated-viewport ${window.innerWidth >= 860 ? 'is-two-col' : ''}" id="reader-paginated-viewport">
-          <article class="reader-body reader-body--paginated" id="reader-body" lang="en">
-            ${contentHTML}
-          </article>
+          <div class="reader-spread-mask" id="reader-spread-mask">
+            <article class="reader-body reader-body--paginated is-no-transition" id="reader-body" lang="en">
+              ${contentHTML}
+            </article>
+          </div>
           <div class="book-page-numbers" id="book-page-numbers" aria-hidden="true"></div>
           <button type="button" class="book-edge-zone book-edge-zone--prev" data-action="prev-page" aria-label="Предыдущая страница"></button>
           <button type="button" class="book-edge-zone book-edge-zone--next" data-action="next-page" aria-label="Следующая страница"></button>
-          <canvas class="book-curl-canvas" id="book-curl-canvas" aria-hidden="true"></canvas>
         </div>
 
         <div class="book-stack book-stack--right" id="book-stack-right" data-action="next-page"
@@ -763,7 +770,6 @@ function renderCurrentChapter(options = {}) {
 
     bindStageContentEvents(stage);
     bindPaginatedControls(stage);
-    initCurlController();
 
     pageIndex = options.targetPageIndex ?? 0;
     lastVpSize = { w: 0, h: 0 };
@@ -1342,7 +1348,7 @@ export function hideSelectionBar() {
 }
 
 /* =========================================================================
- * Physical Hardcover Open-Book Mode & 60fps Canvas Paper-Curl Integration
+ * Physical Hardcover Open-Book Mode & Smooth 60fps GPU Spread Slide Engine
  * ========================================================================= */
 
 function bindPaginatedControls(stage) {
@@ -1359,27 +1365,28 @@ function bindPaginatedControls(stage) {
       stepPage(1);
     });
   });
-}
 
-function destroyCurlController() {
-  if (curlController) {
-    curlController.destroy();
-    curlController = null;
-  }
-  pendingTurn = null;
-  document.getElementById('reader-body')?.classList.remove('is-curl-hidden');
-}
+  const viewport = stage.querySelector('#reader-paginated-viewport');
+  if (viewport) {
+    viewport.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+    }, { passive: true });
 
-function canStepDirection(dir) {
-  if (!active || readingMode !== 'paginated' || !currentBook) return false;
-  const chapters = currentBook.chapters || [];
-  if (dir === 'next') {
-    return pageIndex < totalPages - 1 || chapterIndex < chapters.length - 1;
+    viewport.addEventListener('touchend', (e) => {
+      if (e.changedTouches.length !== 1) return;
+      const sel = window.getSelection()?.toString().trim();
+      if (sel) return;
+
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      const dy = e.changedTouches[0].clientY - touchStartY;
+      if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        if (dx < 0) stepPage(1);
+        else stepPage(-1);
+      }
+    }, { passive: true });
   }
-  if (dir === 'prev') {
-    return pageIndex > 0 || chapterIndex > 0;
-  }
-  return false;
 }
 
 function computeBodyColumnCount(body, innerWidth, colWidth, gap, isTwoCol) {
@@ -1395,178 +1402,6 @@ function computeBodyColumnCount(body, innerWidth, colWidth, gap, isTwoCol) {
     computedCols = 2;
   }
   return computedCols;
-}
-
-function initCurlController() {
-  destroyCurlController();
-
-  const viewport = document.getElementById('reader-paginated-viewport');
-  const canvas = document.getElementById('book-curl-canvas');
-  if (!viewport || !canvas) return;
-
-  curlController = new BookCurlController(viewport, canvas, {
-    canTurn: (dir) => canStepDirection(dir),
-
-    onDragStart: () => {
-      closeWordPopover();
-      hideSelectionBar();
-      closeAaPopover();
-    },
-
-    prepareTurn: (dir) => {
-      if (!canStepDirection(dir)) return null;
-      const body = document.getElementById('reader-body');
-      if (!body || !currentBook) return null;
-
-      const isTwoCol = columnsPerSpread === 2;
-      const themeAttr = document.documentElement.dataset.theme || 'paper';
-      const isDark = themeAttr === 'dusk' || themeAttr === 'night';
-
-      body.classList.remove('is-curl-hidden');
-      const outNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
-      const outSnap = snapshotSpreadPages(viewport, body, {
-        isTwoCol,
-        leftPageNum: outNums.left,
-        rightPageNum: outNums.right,
-        singleLabel: outNums.left,
-        isDark,
-      });
-
-      const delta = dir === 'next' ? 1 : -1;
-      const nextPage = pageIndex + delta;
-      const chapters = currentBook.chapters || [];
-
-      if (nextPage >= 0 && nextPage < totalPages) {
-        const inNums = getPageNumbersForSpread(nextPage, totalCols, columnsPerSpread, totalPages);
-        body.style.transform = `translateX(${-nextPage * spreadStride}px)`;
-        const inSnap = snapshotSpreadPages(viewport, body, {
-          isTwoCol,
-          leftPageNum: inNums.left,
-          rightPageNum: inNums.right,
-          singleLabel: inNums.left,
-          isDark,
-        });
-        body.classList.add('is-curl-hidden');
-
-        pendingTurn = {
-          dir,
-          isCrossChapter: false,
-          prevPageIndex: pageIndex,
-          targetPageIndex: nextPage,
-        };
-
-        return {
-          outLeft: outSnap.leftCanvas,
-          outRight: outSnap.rightCanvas,
-          inLeft: inSnap.leftCanvas,
-          inRight: inSnap.rightCanvas,
-          vw: outSnap.vw,
-          vh: outSnap.vh,
-          halfW: outSnap.halfW,
-          rightW: outSnap.rightW,
-          isTwoCol,
-          isDark,
-          bgColor: outSnap.bgColor,
-          snapshotMs: +(outSnap.snapshotMs + inSnap.snapshotMs).toFixed(2),
-        };
-      }
-
-      // Cross-chapter turn: temporarily mount target chapter DOM to snapshot incoming spread, then restore seamlessly
-      const targetChapterIndex = chapterIndex + delta;
-      if (targetChapterIndex < 0 || targetChapterIndex >= chapters.length) return null;
-
-      const savedNodes = Array.from(body.childNodes);
-      const prevTransform = body.style.transform;
-
-      const cs = window.getComputedStyle(viewport);
-      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
-      const innerWidth = Math.floor(viewport.clientWidth - padX);
-      const gap = isTwoCol ? 72 : (window.innerWidth <= 640 ? 24 : 48);
-      const colWidth = isTwoCol ? (innerWidth - gap) / 2 : innerWidth;
-
-      body.style.transform = 'translateX(0px)';
-      body.innerHTML = buildChapterContentHTML(chapters[targetChapterIndex], targetChapterIndex, chapters.length);
-      const targetCols = computeBodyColumnCount(body, innerWidth, colWidth, gap, isTwoCol);
-      const targetPages = Math.max(1, Math.ceil(targetCols / columnsPerSpread));
-      const targetPageIndex = dir === 'next' ? 0 : targetPages - 1;
-      const inNums = getPageNumbersForSpread(targetPageIndex, targetCols, columnsPerSpread, targetPages);
-
-      body.style.transform = `translateX(${-targetPageIndex * spreadStride}px)`;
-      const inSnap = snapshotSpreadPages(viewport, body, {
-        isTwoCol,
-        leftPageNum: inNums.left,
-        rightPageNum: inNums.right,
-        singleLabel: inNums.left,
-        isDark,
-      });
-
-      // Restore original live DOM immediately so cancelTurn is 0ms & zero-thrash
-      body.replaceChildren(...savedNodes);
-      body.style.transform = prevTransform;
-      body.classList.add('is-curl-hidden');
-
-      pendingTurn = {
-        dir,
-        isCrossChapter: true,
-        prevChapterIndex: chapterIndex,
-        prevPageIndex: pageIndex,
-        targetChapterIndex,
-        targetPageIndex,
-      };
-
-      return {
-        outLeft: outSnap.leftCanvas,
-        outRight: outSnap.rightCanvas,
-        inLeft: inSnap.leftCanvas,
-        inRight: inSnap.rightCanvas,
-        vw: outSnap.vw,
-        vh: outSnap.vh,
-        halfW: outSnap.halfW,
-        rightW: outSnap.rightW,
-        isTwoCol,
-        isDark,
-        bgColor: outSnap.bgColor,
-        snapshotMs: +(outSnap.snapshotMs + inSnap.snapshotMs).toFixed(2),
-      };
-    },
-
-    commitTurn: (dir) => {
-      const turn = pendingTurn;
-      pendingTurn = null;
-      const body = document.getElementById('reader-body');
-
-      if (!turn) {
-        stepPageInstant(dir === 'next' ? 1 : -1);
-        return;
-      }
-
-      if (!turn.isCrossChapter) {
-        pageIndex = turn.targetPageIndex;
-        applyPageTransform();
-        body?.classList.remove('is-curl-hidden');
-        updatePaginatedUI();
-        updateProgressUI();
-        scheduleProgressSave();
-        return;
-      }
-
-      chapterIndex = turn.targetChapterIndex;
-      renderCurrentChapter({ targetPageIndex: turn.targetPageIndex, immediateLayout: true });
-      saveProgressNow();
-    },
-
-    cancelTurn: () => {
-      const turn = pendingTurn;
-      pendingTurn = null;
-      const body = document.getElementById('reader-body');
-      if (turn && !turn.isCrossChapter && body) {
-        body.style.transform = `translateX(${-pageIndex * spreadStride}px)`;
-      }
-      body?.classList.remove('is-curl-hidden');
-    },
-  });
-
-  curlController.attach();
 }
 
 function getPageNumbersForSpread(pIdx = pageIndex, cols = totalCols, perSpread = columnsPerSpread, pages = totalPages) {
@@ -1626,26 +1461,31 @@ function updateBookStacks() {
 
 function recalculatePagination(options = {}) {
   const viewport = document.getElementById('reader-paginated-viewport');
+  const mask = document.getElementById('reader-spread-mask');
   const body = document.getElementById('reader-body');
   if (!viewport || !body) return;
-
-  curlController?.cancel();
-  body.classList.remove('is-curl-hidden');
 
   const isTwoCol = window.innerWidth >= 860;
   columnsPerSpread = isTwoCol ? 2 : 1;
   viewport.classList.toggle('is-two-col', isTwoCol);
 
-  // Sync stacks before measuring so viewport width already reflects constant book thickness
+  // Sync stacks before measuring so viewport width reflects constant book thickness
   updateBookStacks();
 
   lastVpSize = { w: viewport.clientWidth, h: viewport.clientHeight };
 
-  const cs = window.getComputedStyle(viewport);
-  const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
-  const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
-  const innerWidth = Math.floor(viewport.clientWidth - padX);
-  const innerHeight = Math.floor(viewport.clientHeight - padY);
+  let innerWidth;
+  let innerHeight;
+  if (mask && mask.clientWidth > 0) {
+    innerWidth = Math.floor(mask.clientWidth);
+    innerHeight = Math.floor(mask.clientHeight);
+  } else {
+    const cs = window.getComputedStyle(viewport);
+    const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    innerWidth = Math.floor(viewport.clientWidth - padX);
+    innerHeight = Math.floor(viewport.clientHeight - padY);
+  }
   if (innerWidth <= 0) return;
 
   const gap = isTwoCol ? 72 : (window.innerWidth <= 640 ? 24 : 48);
@@ -1654,6 +1494,7 @@ function recalculatePagination(options = {}) {
 
   const prevRatio = totalPages > 1 ? pageIndex / (totalPages - 1) : 0;
 
+  body.classList.add('is-no-transition');
   body.style.width = `${innerWidth}px`;
   if (innerHeight > 0) {
     body.style.height = `${innerHeight}px`;
@@ -1661,9 +1502,8 @@ function recalculatePagination(options = {}) {
   body.style.setProperty('--page-col-width', `${colWidth}px`);
   body.style.setProperty('--page-gap', `${gap}px`);
   viewport.scrollLeft = 0;
+  if (mask) mask.scrollLeft = 0;
 
-  const prevTransition = body.style.transition;
-  body.style.transition = 'none';
   body.style.transform = 'translateX(0px)';
 
   totalCols = computeBodyColumnCount(body, innerWidth, colWidth, gap, isTwoCol);
@@ -1672,10 +1512,9 @@ function recalculatePagination(options = {}) {
   if (Number.isFinite(options.targetParagraphIndex)) {
     const paraEl = body.querySelector(`[data-para-index="${options.targetParagraphIndex}"]`);
     if (paraEl) {
-      const vpRect = viewport.getBoundingClientRect();
-      const padLeft = parseFloat(cs.paddingLeft) || 0;
+      const originLeft = (mask || viewport).getBoundingClientRect().left;
       const elRect = paraEl.getBoundingClientRect();
-      const offsetX = elRect.left - (vpRect.left + padLeft);
+      const offsetX = elRect.left - originLeft;
       pageIndex = Math.max(0, Math.min(totalPages - 1, Math.floor((offsetX + 4) / spreadStride)));
     }
   } else if (options.preserveRatio) {
@@ -1688,21 +1527,27 @@ function recalculatePagination(options = {}) {
   body.style.transform = `translateX(${-pageIndex * spreadStride}px)`;
 
   void body.offsetHeight;
-  body.style.transition = prevTransition || '';
+  window.requestAnimationFrame(() => {
+    body.classList.remove('is-no-transition');
+  });
 
   updatePaginatedUI();
   updateProgressUI();
 }
 
-function stepPageInstant(delta) {
+function stepPage(delta) {
   if (!active || readingMode !== 'paginated' || !currentBook) return;
+  closeWordPopover();
+  hideSelectionBar();
+
   const chapters = currentBook.chapters || [];
   const nextPage = pageIndex + delta;
 
   if (nextPage >= 0 && nextPage < totalPages) {
     pageIndex = nextPage;
+    const body = document.getElementById('reader-body');
+    body?.classList.remove('is-no-transition');
     applyPageTransform();
-    document.getElementById('reader-body')?.classList.remove('is-curl-hidden');
     updatePaginatedUI();
     updateProgressUI();
     scheduleProgressSave();
@@ -1717,19 +1562,6 @@ function stepPageInstant(delta) {
     chapterIndex -= 1;
     renderCurrentChapter({ targetPageIndex: Infinity, immediateLayout: true });
     saveProgressNow();
-  }
-}
-
-function stepPage(delta) {
-  if (!active || readingMode !== 'paginated' || !currentBook) return;
-  closeWordPopover();
-  hideSelectionBar();
-
-  const dir = delta > 0 ? 'next' : 'prev';
-  if (curlController) {
-    curlController.animateTurn(dir);
-  } else {
-    stepPageInstant(delta);
   }
 }
 
@@ -1939,11 +1771,11 @@ function findVisibleParagraphIndex() {
   if (!wraps.length) return 0;
 
   if (readingMode === 'paginated') {
-    const vp = document.getElementById('reader-paginated-viewport');
-    const vpLeft = vp ? vp.getBoundingClientRect().left : 0;
+    const mask = document.getElementById('reader-spread-mask') || document.getElementById('reader-paginated-viewport');
+    const maskLeft = mask ? mask.getBoundingClientRect().left : 0;
     for (const el of wraps) {
       const rect = el.getBoundingClientRect();
-      if (rect.right > vpLeft + 10) {
+      if (rect.right > maskLeft + 10) {
         return Number(el.dataset.paraIndex) || 0;
       }
     }
@@ -2166,8 +1998,6 @@ function handleSettingsChanged(e) {
   // Only recalculate pagination when layout/typography actually changed (skip on theme/texture/audio toggles!)
   if (readingMode === 'paginated' && layoutMetricsChanged) {
     window.requestAnimationFrame(() => recalculatePagination({ preserveRatio: true }));
-  } else if (readingMode === 'paginated' && visualSurfaceChanged) {
-    curlController?.cancel();
   }
 }
 
