@@ -69,6 +69,10 @@ let settingsModalOpen = false;
 let activeSettingsTab = 'appearance';
 let initialized = false;
 let contextMenuOpen = false;
+let tipTimer = null;
+let tipTarget = null;
+let tipVisible = false;
+let tipLastHiddenAt = 0;
 
 /* =========================================================================
  * Theme & Font Lookup Helpers
@@ -545,7 +549,145 @@ async function copyTextToClipboard(text, successMsg) {
 }
 
 /* =========================================================================
- * Theme & Typography Application (6 Themes + 7 Fonts + color-scheme)
+ * Global Book-Themed Tooltips (`#folio-tooltip`) — replaces native OS titles
+ * ========================================================================= */
+
+function absorbTooltipText(el) {
+  if (!el || !(el instanceof Element)) return '';
+  if (el.hasAttribute('title')) {
+    const raw = (el.getAttribute('title') || '').trim();
+    el.dataset.tip = raw;
+    el.removeAttribute('title');
+  }
+  return (el.dataset.tip || '').trim();
+}
+
+function hideThemedTooltip() {
+  if (tipTimer) {
+    window.clearTimeout(tipTimer);
+    tipTimer = null;
+  }
+  if (tipVisible) {
+    tipLastHiddenAt = performance.now();
+  }
+  tipVisible = false;
+  tipTarget = null;
+  const tip = document.getElementById('folio-tooltip');
+  if (tip) {
+    tip.hidden = true;
+    tip.textContent = '';
+  }
+}
+
+function showThemedTooltip(el, text) {
+  const tip = document.getElementById('folio-tooltip');
+  if (!tip || !el || !text || !document.body.contains(el)) return;
+  if (contextMenuOpen) return;
+
+  tip.textContent = text;
+  tip.hidden = false;
+  tipVisible = true;
+
+  const rect = el.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) {
+    hideThemedTooltip();
+    return;
+  }
+
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const tw = tip.offsetWidth;
+  const th = tip.offsetHeight;
+  const margin = 10;
+  const gap = 9;
+
+  const inBottomHalf = rect.top + rect.height / 2 > vh * 0.5;
+  const fitsAbove = rect.top >= th + gap + margin;
+  const fitsBelow = vh - rect.bottom >= th + gap + margin;
+  const placeAbove = inBottomHalf ? fitsAbove : !fitsBelow && fitsAbove;
+
+  let top = placeAbove ? rect.top - th - gap : rect.bottom + gap;
+  top = Math.max(margin, Math.min(top, vh - th - margin));
+
+  const anchorCenterX = rect.left + rect.width / 2;
+  const left = Math.max(margin, Math.min(anchorCenterX - tw / 2, vw - tw - margin));
+  const arrowX = Math.max(12, Math.min(tw - 12, anchorCenterX - left));
+
+  tip.classList.toggle('folio-tooltip--above', placeAbove);
+  tip.classList.toggle('folio-tooltip--below', !placeAbove);
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+  tip.style.setProperty('--tip-arrow-x', `${Math.round(arrowX)}px`);
+}
+
+function scheduleThemedTooltip(el) {
+  if (!el) return;
+  const text = absorbTooltipText(el);
+  if (!text) return;
+
+  if (el === tipTarget && (tipVisible || tipTimer)) {
+    if (tipVisible) showThemedTooltip(el, text);
+    return;
+  }
+
+  if (tipTimer) {
+    window.clearTimeout(tipTimer);
+    tipTimer = null;
+  }
+  tipTarget = el;
+  const isWarm = tipVisible || performance.now() - tipLastHiddenAt < 400;
+  const delay = isWarm ? 40 : 300;
+  tipTimer = window.setTimeout(() => {
+    tipTimer = null;
+    if (tipTarget === el) {
+      const freshText = absorbTooltipText(el);
+      if (freshText) showThemedTooltip(el, freshText);
+    }
+  }, delay);
+}
+
+function initThemedTooltips() {
+  document.addEventListener('pointerover', (e) => {
+    if (e.pointerType === 'touch') return;
+    const target = e.target instanceof Element ? e.target.closest('[title], [data-tip]') : null;
+    if (!target) {
+      if (tipTarget) hideThemedTooltip();
+      return;
+    }
+    scheduleThemedTooltip(target);
+  });
+
+  document.addEventListener('pointerout', (e) => {
+    if (!tipTarget) return;
+    const next = e.relatedTarget instanceof Element ? e.relatedTarget : null;
+    if (next && tipTarget.contains(next)) return;
+    const nextTipEl = next?.closest('[title], [data-tip]');
+    if (!nextTipEl || nextTipEl !== tipTarget) {
+      hideThemedTooltip();
+    }
+  });
+
+  document.addEventListener('focusin', (e) => {
+    const target = e.target instanceof Element ? e.target.closest('[title], [data-tip]') : null;
+    if (!target) return;
+    try {
+      if (!target.matches(':focus-visible')) return;
+    } catch {
+      return;
+    }
+    scheduleThemedTooltip(target);
+  });
+
+  document.addEventListener('focusout', () => hideThemedTooltip());
+  document.addEventListener('pointerdown', () => hideThemedTooltip(), true);
+  document.addEventListener('keydown', () => hideThemedTooltip(), true);
+  document.addEventListener('contextmenu', () => hideThemedTooltip(), true);
+  window.addEventListener('scroll', () => hideThemedTooltip(), { passive: true, capture: true });
+  window.addEventListener('resize', () => hideThemedTooltip(), { passive: true });
+}
+
+/* =========================================================================
+ * Theme & Typography Application (6 Themes + 7 Fonts + Alignment)
  * ========================================================================= */
 
 export function applySettingsToDocument(settings = getSettings()) {
@@ -556,6 +698,7 @@ export function applySettingsToDocument(settings = getSettings()) {
   const fontSize = clampNumber(settings.fontSize, 14, 28, DEFAULT_SETTINGS.fontSize);
   const lineHeight = clampNumber(settings.lineHeight, 1.35, 2.25, DEFAULT_SETTINGS.lineHeight);
   const contentWidth = clampNumber(settings.contentWidth, 520, 960, DEFAULT_SETTINGS.contentWidth);
+  const textAlign = settings.textAlign === 'justify' ? 'justify' : 'left';
 
   const themeChanged = Boolean(prevTheme && prevTheme !== themeObj.id);
   if (themeChanged) {
@@ -565,10 +708,12 @@ export function applySettingsToDocument(settings = getSettings()) {
   root.setAttribute('data-theme', themeObj.id);
   root.style.colorScheme = themeObj.isDark ? 'dark' : 'light';
   root.setAttribute('data-font', fontObj.id);
+  root.dataset.align = textAlign;
   root.style.setProperty('--reader-font', fontObj.cssVar);
   root.style.setProperty('--reader-size', `${fontSize}px`);
   root.style.setProperty('--reader-line-height', String(lineHeight));
   root.style.setProperty('--reader-width', `${contentWidth}px`);
+  root.style.setProperty('--reader-text-align', textAlign);
 
   const metaTheme = document.getElementById('meta-theme-color');
   if (metaTheme) {
@@ -900,17 +1045,18 @@ function buildSettingsPaneBodyHTML(tab) {
   if (tab === 'appearance') {
     const activeTheme = resolveThemeObj(s.theme).id;
     const activeFont = resolveFontObj(s.fontFamily).id;
+    const activeAlign = s.textAlign === 'justify' ? 'justify' : 'left';
 
     return `
       <div class="settings-pane__header">
         <h3 class="settings-pane__title">Внешний вид</h3>
-        <p class="settings-pane__desc">6 тем бумаги, 7 книжных шрифтов и ширина строки</p>
+        <p class="settings-pane__desc">6 тем бумаги, 7 книжных шрифтов и выравнивание текста</p>
       </div>
 
       <div class="settings-live-preview settings-live-preview--${escapeAttr(activeTheme)}" id="settings-live-preview">
         <div class="settings-live-preview__label">Предпросмотр</div>
-        <p class="settings-live-preview__text">
-          “She <span class="settings-live-preview__word">stood</span> by the window and looked out at the quiet garden.”
+        <p class="settings-live-preview__text" lang="en">
+          “She <span class="settings-live-preview__word">stood</span> by the window and looked out across the quiet autumn garden beyond the stone wall.”
         </p>
       </div>
 
@@ -929,7 +1075,13 @@ function buildSettingsPaneBodyHTML(tab) {
       </div>
 
       <div class="settings-card">
-        <div class="settings-card__title">Типографика</div>
+        <div class="settings-font-row">
+          <div class="settings-card__title" style="margin: 0;">Типографика</div>
+          <div class="settings-align-group" role="radiogroup" aria-label="Выравнивание текста">
+            <button type="button" class="align-pill ${activeAlign === 'left' ? 'is-active' : ''}" data-set-align="left">По левому</button>
+            <button type="button" class="align-pill ${activeAlign === 'justify' ? 'is-active' : ''}" data-set-align="justify">По ширине</button>
+          </div>
+        </div>
 
         <div class="font-pills">
           ${FONTS.map(
@@ -1210,6 +1362,16 @@ function bindSettingsPaneEvents(pane, modal) {
       const fontFamily = btn.dataset.setFont;
       saveSettings({ fontFamily });
       pane.querySelectorAll('[data-set-font]').forEach((b) =>
+        b.classList.toggle('is-active', b === btn)
+      );
+    });
+  });
+
+  pane.querySelectorAll('[data-set-align]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const textAlign = btn.dataset.setAlign === 'justify' ? 'justify' : 'left';
+      saveSettings({ textAlign });
+      pane.querySelectorAll('[data-set-align]').forEach((b) =>
         b.classList.toggle('is-active', b === btn)
       );
     });
@@ -1660,8 +1822,9 @@ async function bootstrap() {
     showToast(hashSetupToast, 'success');
   }
 
-  // 3. Wire header navigation, custom context menu & global chrome
+  // 3. Wire header navigation, custom context menu, themed tooltips & global chrome
   initContextMenu();
+  initThemedTooltips();
 
   document.getElementById('brand-home')?.addEventListener('click', () => {
     navigateTo('library');

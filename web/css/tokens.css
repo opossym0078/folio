@@ -31,6 +31,7 @@ html.theme-switching *::after {
   --reader-size: 19px;
   --reader-line-height: 1.75;
   --reader-width: 700px;
+  --reader-text-align: left;
 
   /* Paper Palette (Default) */
   --bg: #FAF7F0;
@@ -397,6 +398,9 @@ html.theme-switching *::after {
 [data-font="classic"],
 [data-font="georgia"] { --reader-font: var(--font-classic); }
 [data-font="sans"] { --reader-font: var(--font-sans); }
+
+[data-align="left"] { --reader-text-align: left; }
+[data-align="justify"] { --reader-text-align: justify; }
 
 /* ==========================================================================
    Base Reset & Core Primitives

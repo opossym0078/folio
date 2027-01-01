@@ -50,6 +50,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   fontSize: 19,
   lineHeight: 1.75,
   contentWidth: 700,
+  textAlign: 'left',
   readingMode: 'scroll',
   highlightSavedWords: true,
   autoSpeak: true,
@@ -80,6 +81,7 @@ const backendState = {
 };
 
 let swRegistered = false;
+let applyingUpdate = false;
 
 /**
  * Load persisted user settings merged with defaults.
@@ -316,13 +318,14 @@ export async function registerAppServiceWorker() {
 
   const hadInitialController = Boolean(navigator.serviceWorker.controller);
   let initialClaimed = hadInitialController;
-  let updateFoundAfterClaim = false;
+  let activeRegistration = null;
   let updateDispatched = false;
   let latestVersion = APP_VERSION;
   let latestBuildNumber = null;
   let lastVisibilityCheckAt = 0;
 
   const notifyUpdateReady = (version, buildNumber = null) => {
+    if (applyingUpdate) return;
     if (version) latestVersion = version;
     if (typeof buildNumber === 'number' && Number.isFinite(buildNumber)) {
       latestBuildNumber = buildNumber;
@@ -340,6 +343,7 @@ export async function registerAppServiceWorker() {
   };
 
   const checkVersionManifest = async (registration) => {
+    if (applyingUpdate) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (typeof window === 'undefined' || window.location.protocol === 'file:') return;
 
@@ -397,7 +401,7 @@ export async function registerAppServiceWorker() {
     const incomingVersion = data.version || APP_VERSION;
     const isDifferentVersion =
       incomingVersion !== APP_VERSION && incomingVersion !== currentSwVersion;
-    if (hadInitialController || updateFoundAfterClaim || isDifferentVersion) {
+    if (isDifferentVersion) {
       notifyUpdateReady(incomingVersion);
     }
   });
@@ -408,41 +412,40 @@ export async function registerAppServiceWorker() {
       initialClaimed = true;
       return;
     }
-    notifyUpdateReady(latestVersion);
+    if (applyingUpdate) return;
+    // Verify via version.json so a SW catching up to an already-reloaded build never double-toasts.
+    checkVersionManifest(activeRegistration);
   });
 
   try {
     const registration = await navigator.serviceWorker.register('./sw.js', {
       updateViaCache: 'none',
     });
+    activeRegistration = registration;
 
-    const watchWorker = (worker, isUpdate) => {
+    const watchWorker = (worker) => {
       if (!worker) return;
       worker.addEventListener('statechange', () => {
-        if (worker.state === 'installed' && navigator.serviceWorker.controller && isUpdate) {
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) {
           if (registration.waiting) {
             registration.waiting.postMessage({ type: 'SKIP_WAITING' });
           }
-          notifyUpdateReady(APP_VERSION);
+          checkVersionManifest(registration);
         }
       });
     };
 
     if (registration.installing) {
-      watchWorker(registration.installing, hadInitialController);
+      watchWorker(registration.installing);
     }
 
-    if (registration.waiting && hadInitialController) {
+    if (registration.waiting && navigator.serviceWorker.controller) {
       registration.waiting.postMessage({ type: 'SKIP_WAITING' });
-      notifyUpdateReady(APP_VERSION);
+      checkVersionManifest(registration);
     }
 
     registration.addEventListener('updatefound', () => {
-      const isPostClaimUpdate = hadInitialController || initialClaimed;
-      if (isPostClaimUpdate) {
-        updateFoundAfterClaim = true;
-      }
-      watchWorker(registration.installing, isPostClaimUpdate);
+      watchWorker(registration.installing);
     });
 
     // 1) Startup version.json check after 2s delay
@@ -477,34 +480,58 @@ export async function registerAppServiceWorker() {
 }
 
 /**
- * Clear cached `folio-shell-*` assets, activate any waiting Service Worker,
- * and reload the page cleanly to apply the new deploy.
+ * Clear cached `folio-shell-*` assets, activate any waiting Service Worker
+ * (waiting up to 600ms for `controllerchange`), and reload cleanly onto the new build.
  */
 export async function applyAppUpdate() {
-  try {
-    if (typeof caches !== 'undefined') {
-      const keys = await caches.keys();
-      await Promise.all(
-        keys
-          .filter((key) => key.startsWith('folio-shell-'))
-          .map((key) => caches.delete(key))
-      );
-    }
-  } catch {
-    // Ignore cache clear failures.
-  }
+  applyingUpdate = true;
 
-  try {
-    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-      const reg = await navigator.serviceWorker.getRegistration('./');
-      if (reg && reg.waiting) {
-        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-        await new Promise((resolve) => setTimeout(resolve, 250));
+  const clearShellCaches = async () => {
+    try {
+      if (typeof caches !== 'undefined') {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter((key) => key.startsWith('folio-shell-'))
+            .map((key) => caches.delete(key))
+        );
       }
+    } catch {
+      // Ignore cache clear failures.
     }
-  } catch {
-    // Ignore SW activation failures.
-  }
+  };
+
+  const activateWaitingWorker = async () => {
+    try {
+      if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+      const reg =
+        (await navigator.serviceWorker.getRegistration()) ||
+        (await navigator.serviceWorker.getRegistration('./'));
+      if (!reg || !reg.waiting) return;
+
+      await new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          navigator.serviceWorker.removeEventListener('controllerchange', finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, 600);
+        navigator.serviceWorker.addEventListener('controllerchange', finish);
+        try {
+          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        } catch {
+          finish();
+        }
+      });
+    } catch {
+      // Ignore SW activation failures.
+    }
+  };
+
+  await Promise.all([clearShellCaches(), activateWaitingWorker()]);
 
   if (typeof window !== 'undefined') {
     window.location.reload();

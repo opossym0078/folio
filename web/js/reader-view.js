@@ -39,7 +39,9 @@ let totalPages = 1;
 let totalCols = 1;
 let columnsPerSpread = 1;
 let spreadStride = 0;
-let pageFlipTimer = null;
+let activeTurnAnims = [];
+let turnCleanupTimer = null;
+let lastVpSize = { w: 0, h: 0 };
 let readingMode = 'scroll';
 let savedWordSet = new Set();
 let tocOpen = false;
@@ -93,6 +95,7 @@ export async function openBookInReader(bookId, cbs = {}) {
     lineHeight: settings.lineHeight,
     fontFamily: settings.fontFamily,
     contentWidth: settings.contentWidth,
+    textAlign: settings.textAlign || 'left',
     readingMode,
   };
   savedWordSet = await getSavedWordSet();
@@ -138,6 +141,10 @@ export function getReaderContextActions() {
         currentBook.coverImage = updatedBook.coverImage;
         const titleEl = document.querySelector('#reader-toolbar .reader-book-title');
         if (titleEl) titleEl.textContent = updatedBook.title;
+        const hardcover = document.getElementById('book-hardcover');
+        if (hardcover && updatedBook.coverColor) {
+          hardcover.style.setProperty('--book-cover-color', updatedBook.coverColor);
+        }
       }
     },
   };
@@ -148,10 +155,7 @@ export function closeReaderView() {
   active = false;
   tocOpen = false;
 
-  if (pageFlipTimer) {
-    window.clearTimeout(pageFlipTimer);
-    pageFlipTimer = null;
-  }
+  cancelBookTurn();
 
   setFocusMode(false, { skipRecalc: true });
   closeAaPopover();
@@ -446,6 +450,14 @@ function renderAaPopoverContent(pop) {
     </div>
 
     <div class="aa-section">
+      <div class="aa-section__label">Выравнивание</div>
+      <div class="aa-pills">
+        <button type="button" class="aa-pill ${s.textAlign !== 'justify' ? 'is-active' : ''}" data-aa-align="left">По левому</button>
+        <button type="button" class="aa-pill ${s.textAlign === 'justify' ? 'is-active' : ''}" data-aa-align="justify">По ширине</button>
+      </div>
+    </div>
+
+    <div class="aa-section">
       <div class="aa-section__label">Режим чтения</div>
       <div class="aa-pills">
         <button type="button" class="aa-pill ${s.readingMode !== 'paginated' ? 'is-active' : ''}" data-aa-mode="scroll">Лента</button>
@@ -513,6 +525,16 @@ function renderAaPopoverContent(pop) {
       saveSettings({ lineHeight: Number(lhBtn.dataset.aaLh) });
       pop.querySelectorAll('[data-aa-lh]').forEach((b) =>
         b.classList.toggle('is-active', b === lhBtn)
+      );
+      return;
+    }
+
+    const alignBtn = e.target.closest('[data-aa-align]');
+    if (alignBtn) {
+      const nextAlign = alignBtn.dataset.aaAlign === 'justify' ? 'justify' : 'left';
+      saveSettings({ textAlign: nextAlign });
+      pop.querySelectorAll('[data-aa-align]').forEach((b) =>
+        b.classList.toggle('is-active', b === alignBtn)
       );
       return;
     }
@@ -649,32 +671,24 @@ function renderCurrentChapter(options = {}) {
   const contentHTML = buildChapterContentHTML(chapter, chapterIndex, chapters.length);
 
   if (readingMode === 'paginated') {
+    const coverColor = currentBook.coverColor || '#7C4D3A';
     stage.innerHTML = `
-      <button type="button" class="page-nav-btn page-nav-btn--prev" id="btn-page-prev" aria-label="Предыдущая страница">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="15 18 9 12 15 6"/>
-        </svg>
-      </button>
+      <div class="book-hardcover" id="book-hardcover" style="--book-cover-color: ${escapeAttr(coverColor)}">
+        <div class="book-stack book-stack--left" id="book-stack-left" data-action="prev-page"
+          title="Предыдущий разворот" role="button" tabindex="-1" aria-label="Предыдущий разворот"></div>
 
-      <div class="reader-paginated-viewport ${window.innerWidth >= 860 ? 'is-two-col' : ''}" id="reader-paginated-viewport">
-        <article class="reader-body reader-body--paginated" id="reader-body">
-          ${contentHTML}
-        </article>
-        <div class="page-flip-stage" id="page-flip-stage" aria-hidden="true"></div>
-      </div>
-
-      <button type="button" class="page-nav-btn page-nav-btn--next" id="btn-page-next" aria-label="Следующая страница">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="9 18 15 12 9 6"/>
-        </svg>
-      </button>
-
-      <div class="reader-page-footer">
-        <span class="reader-page-counter" id="reader-page-counter">Стр. 1 из 1</span>
-        <div class="reader-page-footer__controls">
-          <button type="button" class="btn btn--ghost btn--sm" id="btn-page-prev-footer">← Назад</button>
-          <button type="button" class="btn btn--ghost btn--sm" id="btn-page-next-footer">Вперёд →</button>
+        <div class="reader-paginated-viewport ${window.innerWidth >= 860 ? 'is-two-col' : ''}" id="reader-paginated-viewport">
+          <article class="reader-body reader-body--paginated" id="reader-body" lang="en">
+            ${contentHTML}
+          </article>
+          <div class="book-page-numbers" id="book-page-numbers" aria-hidden="true"></div>
+          <button type="button" class="book-edge-zone book-edge-zone--prev" data-action="prev-page" aria-label="Предыдущая страница"></button>
+          <button type="button" class="book-edge-zone book-edge-zone--next" data-action="next-page" aria-label="Следующая страница"></button>
+          <div class="book-turn-stage" id="book-turn-stage" aria-hidden="true"></div>
         </div>
+
+        <div class="book-stack book-stack--right" id="book-stack-right" data-action="next-page"
+          title="Следующий разворот" role="button" tabindex="-1" aria-label="Следующий разворот"></div>
       </div>
     `;
 
@@ -682,11 +696,16 @@ function renderCurrentChapter(options = {}) {
     bindPaginatedControls(stage);
 
     pageIndex = options.targetPageIndex ?? 0;
+    lastVpSize = { w: 0, h: 0 };
     window.scrollTo({ top: 0, behavior: 'instant' });
 
-    window.requestAnimationFrame(() => {
+    if (options.immediateLayout) {
       recalculatePagination({ targetPage: pageIndex, targetParagraphIndex: options.targetParagraphIndex });
-    });
+    } else {
+      window.requestAnimationFrame(() => {
+        recalculatePagination({ targetPage: pageIndex, targetParagraphIndex: options.targetParagraphIndex });
+      });
+    }
 
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => {
@@ -699,9 +718,11 @@ function renderCurrentChapter(options = {}) {
     const viewport = document.getElementById('reader-paginated-viewport');
     if (viewport && typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(() => {
-        if (active && readingMode === 'paginated') {
-          recalculatePagination({ preserveRatio: true });
-        }
+        if (!active || readingMode !== 'paginated') return;
+        const w = viewport.clientWidth;
+        const h = viewport.clientHeight;
+        if (Math.abs(w - lastVpSize.w) < 2 && Math.abs(h - lastVpSize.h) < 2) return;
+        recalculatePagination({ preserveRatio: true });
       });
       resizeObserver.observe(viewport);
     }
@@ -710,7 +731,7 @@ function renderCurrentChapter(options = {}) {
     const nextChapter = chapterIndex < chapters.length - 1 ? chapters[chapterIndex + 1] : null;
 
     stage.innerHTML = `
-      <article class="reader-body" id="reader-body">
+      <article class="reader-body" id="reader-body" lang="en">
         ${contentHTML}
       </article>
 
@@ -784,7 +805,6 @@ function buildChapterContentHTML(chapter, chIdx, totalChapters) {
 
   const headerHTML = `
     <header class="reader-chapter-header">
-      <div class="reader-chapter-eyebrow">Глава ${chIdx + 1} из ${totalChapters}</div>
       <h1 class="reader-chapter-title">${escapeHtml(chapter.title || `Глава ${chIdx + 1}`)}</h1>
     </header>
   `;
@@ -1252,17 +1272,23 @@ export function hideSelectionBar() {
 }
 
 /* =========================================================================
- * Paginated Book Mode Engine (Multi-column Exact Stepping)
+ * Physical Hardcover Open-Book Mode & Real 2-Sided 3D Book Page-Turn Engine
  * ========================================================================= */
 
 function bindPaginatedControls(stage) {
-  const goPrev = () => stepPage(-1);
-  const goNext = () => stepPage(1);
+  stage.querySelectorAll('[data-action="prev-page"]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      stepPage(-1);
+    });
+  });
 
-  stage.querySelector('#btn-page-prev')?.addEventListener('click', goPrev);
-  stage.querySelector('#btn-page-next')?.addEventListener('click', goNext);
-  stage.querySelector('#btn-page-prev-footer')?.addEventListener('click', goPrev);
-  stage.querySelector('#btn-page-next-footer')?.addEventListener('click', goNext);
+  stage.querySelectorAll('[data-action="next-page"]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      stepPage(1);
+    });
+  });
 
   const viewport = stage.querySelector('#reader-paginated-viewport');
   if (viewport) {
@@ -1287,33 +1313,306 @@ function bindPaginatedControls(stage) {
   }
 }
 
-function triggerPageFlipAnimation(direction) {
+function cancelBookTurn() {
+  if (turnCleanupTimer) {
+    window.clearTimeout(turnCleanupTimer);
+    turnCleanupTimer = null;
+  }
+  while (activeTurnAnims.length > 0) {
+    const anim = activeTurnAnims.pop();
+    try {
+      anim.cancel();
+    } catch {
+      // ignore
+    }
+  }
+  const turnStage = document.getElementById('book-turn-stage');
+  if (turnStage) {
+    turnStage.innerHTML = '';
+  }
+}
+
+function getPageNumbersForSpread(pIdx = pageIndex, cols = totalCols, perSpread = columnsPerSpread, pages = totalPages) {
+  if (perSpread === 2) {
+    const leftNum = pIdx * 2 + 1;
+    const rightNum = leftNum + 1 <= cols ? leftNum + 1 : null;
+    return {
+      left: String(leftNum),
+      right: rightNum ? String(rightNum) : '',
+    };
+  }
+  return {
+    left: `${pIdx + 1} / ${Math.max(1, pages)}`,
+    right: '',
+  };
+}
+
+function buildTurnHalfElement(bodySource, translateX, vw, vh, isRightHalf, pageNumLabel) {
+  const frag = document.createDocumentFragment();
+
+  const clip = document.createElement('div');
+  clip.className = 'book-turn-clip';
+  clip.style.width = `${vw}px`;
+  clip.style.height = `${vh}px`;
+  clip.style.left = isRightHalf ? `${-vw / 2}px` : '0px';
+
+  const clone = bodySource.cloneNode(true);
+  clone.removeAttribute('id');
+  clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+  clone.style.transition = 'none';
+  clone.style.transform = `translateX(${translateX}px)`;
+  clip.appendChild(clone);
+  frag.appendChild(clip);
+
+  if (pageNumLabel) {
+    const numEl = document.createElement('span');
+    numEl.className = 'book-turn-page-num';
+    numEl.textContent = pageNumLabel;
+    frag.appendChild(numEl);
+  }
+
+  return frag;
+}
+
+function animateRealBookTurn({
+  direction,
+  oldBodySource,
+  oldOffset,
+  newBodySource,
+  newOffset,
+  oldNums,
+  newNums,
+}) {
+  cancelBookTurn();
+
   try {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   } catch {
     // ignore
   }
-  const flipStage = document.getElementById('page-flip-stage');
-  if (!flipStage) return;
 
-  if (pageFlipTimer) {
-    window.clearTimeout(pageFlipTimer);
-    pageFlipTimer = null;
+  const viewport = document.getElementById('reader-paginated-viewport');
+  const turnStage = document.getElementById('book-turn-stage');
+  if (!viewport || !turnStage || !oldBodySource || !newBodySource) return;
+  if (typeof turnStage.animate !== 'function') return;
+
+  const vw = viewport.clientWidth;
+  const vh = viewport.clientHeight;
+  if (vw <= 0 || vh <= 0) return;
+
+  const isNext = direction !== 'prev';
+  const isTwoCol = columnsPerSpread === 2 && viewport.classList.contains('is-two-col');
+
+  if (!isTwoCol) {
+    // 1-column mobile single-page leaf lift/settle
+    if (!isNext) {
+      const staticBg = document.createElement('div');
+      staticBg.className = 'book-turn-static-half book-turn-static-half--left';
+      staticBg.style.width = '100%';
+      staticBg.appendChild(
+        buildTurnHalfElement(oldBodySource, oldOffset, vw, vh, false, oldNums.left)
+      );
+      turnStage.appendChild(staticBg);
+    }
+
+    const leaf = document.createElement('div');
+    leaf.className = `book-turn-leaf book-turn-leaf--${isNext ? 'next' : 'prev'}`;
+
+    const front = document.createElement('div');
+    front.className = 'book-turn-face book-turn-face--front';
+    front.appendChild(
+      buildTurnHalfElement(
+        isNext ? oldBodySource : newBodySource,
+        isNext ? oldOffset : newOffset,
+        vw,
+        vh,
+        false,
+        isNext ? oldNums.left : newNums.left
+      )
+    );
+    const frontShade = document.createElement('div');
+    frontShade.className = 'book-turn-face__shade';
+    frontShade.style.background = 'linear-gradient(90deg, rgba(0,0,0,0.06), rgba(0,0,0,0.22))';
+    front.appendChild(frontShade);
+    leaf.appendChild(front);
+    turnStage.appendChild(leaf);
+
+    const dur = 380;
+    const easing = 'cubic-bezier(0.32, 0.72, 0.2, 1)';
+    const leafAnim = leaf.animate(
+      isNext
+        ? [
+            { transform: 'rotateY(0deg)', opacity: 1 },
+            { transform: 'rotateY(-85deg)', opacity: 0.92, offset: 0.72 },
+            { transform: 'rotateY(-108deg)', opacity: 0 },
+          ]
+        : [
+            { transform: 'rotateY(-96deg)', opacity: 0.35 },
+            { transform: 'rotateY(0deg)', opacity: 1 },
+          ],
+      { duration: dur, easing, fill: 'forwards' }
+    );
+    const shadeAnim = frontShade.animate(
+      isNext ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0.85 }, { opacity: 0 }],
+      { duration: dur, easing, fill: 'forwards' }
+    );
+    activeTurnAnims.push(leafAnim, shadeAnim);
+    leafAnim.onfinish = cancelBookTurn;
+    turnCleanupTimer = window.setTimeout(cancelBookTurn, dur + 80);
+    return;
   }
-  flipStage.innerHTML = '';
+
+  // 2-column desktop physical book: static outgoing half + 2-sided turning leaf + under-page shadow
+  const staticHalf = document.createElement('div');
+  staticHalf.className = `book-turn-static-half book-turn-static-half--${isNext ? 'left' : 'right'}`;
+  staticHalf.appendChild(
+    buildTurnHalfElement(
+      oldBodySource,
+      oldOffset,
+      vw,
+      vh,
+      !isNext,
+      isNext ? oldNums.left : oldNums.right
+    )
+  );
+
+  const underShadow = document.createElement('div');
+  underShadow.className = 'book-turn-under-shadow';
+  underShadow.style.background = isNext
+    ? 'linear-gradient(90deg, transparent 50%, rgba(0, 0, 0, 0.22) 50%, rgba(0, 0, 0, 0.08) 64%, transparent 82%)'
+    : 'linear-gradient(270deg, transparent 50%, rgba(0, 0, 0, 0.22) 50%, rgba(0, 0, 0, 0.08) 64%, transparent 82%)';
 
   const leaf = document.createElement('div');
-  leaf.className = `page-flip-leaf page-flip-leaf--${direction === 'prev' ? 'prev' : 'next'}`;
-  const cleanup = () => {
-    if (pageFlipTimer) {
-      window.clearTimeout(pageFlipTimer);
-      pageFlipTimer = null;
-    }
-    leaf.remove();
-  };
-  leaf.addEventListener('animationend', cleanup, { once: true });
-  flipStage.appendChild(leaf);
-  pageFlipTimer = window.setTimeout(cleanup, 420);
+  leaf.className = `book-turn-leaf book-turn-leaf--${isNext ? 'next' : 'prev'}`;
+
+  // Front face = outgoing half that lifts off the page
+  const front = document.createElement('div');
+  front.className = 'book-turn-face book-turn-face--front';
+  front.appendChild(
+    buildTurnHalfElement(
+      oldBodySource,
+      oldOffset,
+      vw,
+      vh,
+      isNext,
+      isNext ? oldNums.right : oldNums.left
+    )
+  );
+  const frontShade = document.createElement('div');
+  frontShade.className = 'book-turn-face__shade';
+  frontShade.style.background = isNext
+    ? 'linear-gradient(90deg, rgba(0, 0, 0, 0.22) 0%, rgba(0, 0, 0, 0.07) 42%, rgba(0, 0, 0, 0.14) 100%)'
+    : 'linear-gradient(270deg, rgba(0, 0, 0, 0.22) 0%, rgba(0, 0, 0, 0.07) 42%, rgba(0, 0, 0, 0.14) 100%)';
+  front.appendChild(frontShade);
+
+  // Back face = incoming opposite half that settles cleanly onto the book
+  const back = document.createElement('div');
+  back.className = 'book-turn-face book-turn-face--back';
+  back.appendChild(
+    buildTurnHalfElement(
+      newBodySource,
+      newOffset,
+      vw,
+      vh,
+      !isNext,
+      isNext ? newNums.left : newNums.right
+    )
+  );
+  const backShade = document.createElement('div');
+  backShade.className = 'book-turn-face__shade';
+  backShade.style.background = isNext
+    ? 'linear-gradient(270deg, rgba(0, 0, 0, 0.24) 0%, rgba(0, 0, 0, 0.08) 45%, rgba(0, 0, 0, 0.12) 100%)'
+    : 'linear-gradient(90deg, rgba(0, 0, 0, 0.24) 0%, rgba(0, 0, 0, 0.08) 45%, rgba(0, 0, 0, 0.12) 100%)';
+  back.appendChild(backShade);
+
+  leaf.appendChild(front);
+  leaf.appendChild(back);
+
+  turnStage.appendChild(staticHalf);
+  turnStage.appendChild(underShadow);
+  turnStage.appendChild(leaf);
+
+  const dur = 500;
+  const easing = 'cubic-bezier(0.32, 0.72, 0.2, 1)';
+
+  const leafAnim = leaf.animate(
+    [
+      { transform: 'rotateY(0deg)' },
+      { transform: isNext ? 'rotateY(-180deg)' : 'rotateY(180deg)' },
+    ],
+    { duration: dur, easing, fill: 'forwards' }
+  );
+
+  const frontShadeAnim = frontShade.animate(
+    [
+      { opacity: 0 },
+      { opacity: 0.75, offset: 0.5 },
+      { opacity: 1 },
+    ],
+    { duration: dur, easing, fill: 'forwards' }
+  );
+
+  const backShadeAnim = backShade.animate(
+    [
+      { opacity: 1 },
+      { opacity: 0.75, offset: 0.5 },
+      { opacity: 0 },
+    ],
+    { duration: dur, easing, fill: 'forwards' }
+  );
+
+  const underAnim = underShadow.animate(
+    [
+      { opacity: 0.95 },
+      { opacity: 0.35, offset: 0.55 },
+      { opacity: 0 },
+    ],
+    { duration: dur, easing, fill: 'forwards' }
+  );
+
+  activeTurnAnims.push(leafAnim, frontShadeAnim, backShadeAnim, underAnim);
+  leafAnim.onfinish = cancelBookTurn;
+  turnCleanupTimer = window.setTimeout(cancelBookTurn, dur + 90);
+}
+
+function updateBookStacks() {
+  const hardcover = document.getElementById('book-hardcover');
+  if (!hardcover || !currentBook) return;
+
+  const chapters = currentBook.chapters || [];
+  const totalChapters = Math.max(1, chapters.length);
+  const atVeryStart = chapterIndex === 0 && pageIndex === 0;
+  const atVeryEnd = chapterIndex >= totalChapters - 1 && pageIndex >= totalPages - 1;
+  const TOTAL_STACK = 18;
+
+  let leftW = 0;
+  let rightW = 0;
+
+  if (atVeryStart && atVeryEnd) {
+    leftW = 0;
+    rightW = 0;
+  } else if (atVeryStart) {
+    leftW = 0;
+    rightW = TOTAL_STACK;
+  } else if (atVeryEnd) {
+    leftW = TOTAL_STACK;
+    rightW = 0;
+  } else if (chapterIndex === 0 && pageIndex === 1) {
+    leftW = 2;
+    rightW = TOTAL_STACK - 2;
+  } else if (chapterIndex >= totalChapters - 1 && pageIndex === totalPages - 2) {
+    leftW = TOTAL_STACK - 2;
+    rightW = 2;
+  } else {
+    const meta = chapterWordOffsets[chapterIndex] || { start: 0, words: 1 };
+    const frac = totalPages > 1 ? pageIndex / (totalPages - 1) : 0;
+    const p = Math.max(0, Math.min(1, (meta.start + meta.words * frac) / Math.max(1, totalBookWords)));
+    leftW = Math.round(Math.max(2, Math.min(TOTAL_STACK - 2, p * TOTAL_STACK)));
+    rightW = Math.max(2, TOTAL_STACK - leftW);
+  }
+
+  hardcover.style.setProperty('--stack-left-w', `${leftW}px`);
+  hardcover.style.setProperty('--stack-right-w', `${rightW}px`);
 }
 
 function recalculatePagination(options = {}) {
@@ -1321,9 +1620,16 @@ function recalculatePagination(options = {}) {
   const body = document.getElementById('reader-body');
   if (!viewport || !body) return;
 
+  cancelBookTurn();
+
   const isTwoCol = window.innerWidth >= 860;
   columnsPerSpread = isTwoCol ? 2 : 1;
   viewport.classList.toggle('is-two-col', isTwoCol);
+
+  // Sync stacks before measuring so viewport width already reflects constant book thickness
+  updateBookStacks();
+
+  lastVpSize = { w: viewport.clientWidth, h: viewport.clientHeight };
 
   const cs = window.getComputedStyle(viewport);
   const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
@@ -1398,27 +1704,81 @@ function stepPage(delta) {
   const chapters = currentBook.chapters || [];
   const nextPage = pageIndex + delta;
   const direction = delta > 0 ? 'next' : 'prev';
+  const bodyEl = document.getElementById('reader-body');
 
   if (nextPage >= 0 && nextPage < totalPages) {
+    const oldOffset = -pageIndex * spreadStride;
+    const oldNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
+
     pageIndex = nextPage;
+    const newOffset = -pageIndex * spreadStride;
+    const newNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
+
     applyPageTransform();
-    triggerPageFlipAnimation(direction);
     updatePaginatedUI();
     updateProgressUI();
     scheduleProgressSave();
+
+    if (bodyEl) {
+      animateRealBookTurn({
+        direction,
+        oldBodySource: bodyEl,
+        oldOffset,
+        newBodySource: bodyEl,
+        newOffset,
+        oldNums,
+        newNums,
+      });
+    }
     return;
   }
 
   if (delta > 0 && chapterIndex < chapters.length - 1) {
+    const oldBodySnapshot = bodyEl ? bodyEl.cloneNode(true) : null;
+    const oldOffset = -pageIndex * spreadStride;
+    const oldNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
+
     chapterIndex += 1;
-    renderCurrentChapter({ targetPageIndex: 0 });
-    triggerPageFlipAnimation('next');
+    renderCurrentChapter({ targetPageIndex: 0, immediateLayout: true });
     saveProgressNow();
+
+    const newBodyEl = document.getElementById('reader-body');
+    const newOffset = -pageIndex * spreadStride;
+    const newNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
+    if (oldBodySnapshot && newBodyEl) {
+      animateRealBookTurn({
+        direction: 'next',
+        oldBodySource: oldBodySnapshot,
+        oldOffset,
+        newBodySource: newBodyEl,
+        newOffset,
+        oldNums,
+        newNums,
+      });
+    }
   } else if (delta < 0 && chapterIndex > 0) {
+    const oldBodySnapshot = bodyEl ? bodyEl.cloneNode(true) : null;
+    const oldOffset = -pageIndex * spreadStride;
+    const oldNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
+
     chapterIndex -= 1;
-    renderCurrentChapter({ targetPageIndex: Infinity });
-    triggerPageFlipAnimation('prev');
+    renderCurrentChapter({ targetPageIndex: Infinity, immediateLayout: true });
     saveProgressNow();
+
+    const newBodyEl = document.getElementById('reader-body');
+    const newOffset = -pageIndex * spreadStride;
+    const newNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
+    if (oldBodySnapshot && newBodyEl) {
+      animateRealBookTurn({
+        direction: 'prev',
+        oldBodySource: oldBodySnapshot,
+        oldOffset,
+        newBodySource: newBodyEl,
+        newOffset,
+        oldNums,
+        newNums,
+      });
+    }
   }
 }
 
@@ -1432,14 +1792,13 @@ function applyPageTransform() {
 }
 
 function updatePaginatedUI() {
-  const counter = document.getElementById('reader-page-counter');
-  if (counter) {
+  const numsEl = document.getElementById('book-page-numbers');
+  if (numsEl) {
+    const nums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
     if (columnsPerSpread === 2) {
-      const p1 = pageIndex * 2 + 1;
-      const p2 = Math.min(totalCols, p1 + 1);
-      counter.textContent = p2 > p1 ? `Стр. ${p1}–${p2} из ${totalCols}` : `Стр. ${p1} из ${totalCols}`;
+      numsEl.innerHTML = `<span class="book-page-num">${nums.left}</span><span class="book-page-num">${nums.right}</span>`;
     } else {
-      counter.textContent = `Стр. ${pageIndex + 1} из ${totalPages}`;
+      numsEl.innerHTML = `<span class="book-page-num">${nums.left}</span>`;
     }
   }
 
@@ -1447,14 +1806,14 @@ function updatePaginatedUI() {
   const atVeryStart = chapterIndex === 0 && pageIndex === 0;
   const atVeryEnd = chapterIndex >= chapters.length - 1 && pageIndex >= totalPages - 1;
 
-  for (const id of ['btn-page-prev', 'btn-page-prev-footer']) {
-    const el = document.getElementById(id);
-    if (el) el.disabled = atVeryStart;
-  }
-  for (const id of ['btn-page-next', 'btn-page-next-footer']) {
-    const el = document.getElementById(id);
-    if (el) el.disabled = atVeryEnd;
-  }
+  document.querySelectorAll('.book-edge-zone--prev').forEach((el) => {
+    el.disabled = atVeryStart;
+  });
+  document.querySelectorAll('.book-edge-zone--next').forEach((el) => {
+    el.disabled = atVeryEnd;
+  });
+
+  updateBookStacks();
 }
 
 /* =========================================================================
@@ -1745,12 +2104,11 @@ function computeOverallPercent() {
 
 function formatProgressPillHTML(percent) {
   const meta = chapterWordOffsets[chapterIndex];
-  if (!meta) return `${percent}%`;
   const frac = getCurrentChapterFraction();
-  const remWords = Math.max(0, Math.round(meta.words * (1 - frac)));
-  if (remWords < 25) return `${percent}%`;
+  const remWords = meta ? Math.max(0, Math.round(meta.words * (1 - frac))) : 0;
   const mins = Math.max(1, Math.ceil(remWords / 200));
-  return `${percent}%<span class="reader-time-est"> · ~${mins} мин</span>`;
+  const timeText = remWords < 25 ? '< 1 мин' : `${mins} мин`;
+  return `<span class="reader-percent-val">${percent}%</span><span class="reader-time-est"><span class="reader-percent-dot">·</span><span class="reader-time-val">${timeText}</span></span>`;
 }
 
 function updateProgressUI() {
@@ -1817,13 +2175,15 @@ function handleSettingsChanged(e) {
     prevLayout.fontSize !== settings.fontSize ||
     prevLayout.lineHeight !== settings.lineHeight ||
     prevLayout.fontFamily !== settings.fontFamily ||
-    prevLayout.contentWidth !== settings.contentWidth;
+    prevLayout.contentWidth !== settings.contentWidth ||
+    prevLayout.textAlign !== (settings.textAlign || 'left');
 
   lastLayoutSettings = {
     fontSize: settings.fontSize,
     lineHeight: settings.lineHeight,
     fontFamily: settings.fontFamily,
     contentWidth: settings.contentWidth,
+    textAlign: settings.textAlign || 'left',
     readingMode: desiredMode,
   };
 
