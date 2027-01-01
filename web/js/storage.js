@@ -16,6 +16,7 @@ const STORE_BOOKS = 'books';
 const STORE_VOCAB = 'vocab';
 const STORE_CACHE = 'cache';
 const DEMOS_CLEARED_KEY = 'folio_demos_cleared';
+const TOMBSTONES_STORAGE_KEY = 'folio_sync_tombstones_v1';
 const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -174,6 +175,158 @@ export async function initStorage() {
 }
 
 /* =========================================================================
+ * Sync Keys & Local Tombstones (`folio_sync_tombstones_v1`)
+ * ========================================================================= */
+
+function normalizeFingerprintText(text, maxLen) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9а-яё]+/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function collectChapterSample(chapter, maxLen) {
+  if (!chapter || !Array.isArray(chapter.paragraphs)) return '';
+  let acc = '';
+  for (const p of chapter.paragraphs) {
+    if (typeof p?.text !== 'string' || !p.text.trim()) continue;
+    acc += (acc ? ' ' : '') + p.text.trim();
+    if (acc.length >= maxLen + 40) break;
+  }
+  return normalizeFingerprintText(acc, maxLen);
+}
+
+function dualFnv1aHex16(input) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const s = String(input || '');
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c ^ ((i * 31) & 0xff);
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Compute a deterministic content-based sync key for a book so the same file
+ * uploaded independently on desktop and mobile gets the exact same `syncKey`,
+ * even after editing title or author.
+ */
+export function computeBookSyncKey(book) {
+  if (!book || typeof book !== 'object') return 'bk_0000000000000000';
+  if (book.isDemo && book.id) return String(book.id);
+
+  const chapters = Array.isArray(book.chapters) ? book.chapters : [];
+  const count = chapters.length;
+  const firstSample = count > 0 ? collectChapterSample(chapters[0], 300) : '';
+  const midSample = count > 1 ? collectChapterSample(chapters[Math.floor(count / 2)], 200) : '';
+  const lastSample = count > 1 ? collectChapterSample(chapters[count - 1], 200) : '';
+
+  const seed = `${count}|${firstSample}|${midSample}|${lastSample}`;
+  if (!firstSample && !midSample && !lastSample) {
+    return `bk_${dualFnv1aHex16(`${book.title || ''}|${book.author || ''}|${book.wordCount || 0}`)}`;
+  }
+  return `bk_${dualFnv1aHex16(seed)}`;
+}
+
+function emptyTombstones() {
+  return { vocab: {}, books: {}, bookmarks: {} };
+}
+
+export function getSyncTombstones() {
+  try {
+    const raw = window.localStorage.getItem(TOMBSTONES_STORAGE_KEY);
+    if (!raw) return emptyTombstones();
+    const parsed = JSON.parse(raw);
+    return {
+      vocab: parsed?.vocab && typeof parsed.vocab === 'object' ? { ...parsed.vocab } : {},
+      books: parsed?.books && typeof parsed.books === 'object' ? { ...parsed.books } : {},
+      bookmarks:
+        parsed?.bookmarks && typeof parsed.bookmarks === 'object' ? { ...parsed.bookmarks } : {},
+    };
+  } catch {
+    return emptyTombstones();
+  }
+}
+
+function saveSyncTombstones(tombstones) {
+  try {
+    window.localStorage.setItem(TOMBSTONES_STORAGE_KEY, JSON.stringify(tombstones));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+export function mergeSyncTombstones(remote = {}) {
+  const local = getSyncTombstones();
+  const merged = emptyTombstones();
+
+  const mergeMap = (a = {}, b = {}) => {
+    const out = {};
+    for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      const ts = Math.max(Number(a[key]) || 0, Number(b[key]) || 0);
+      if (ts > 0) out[key] = ts;
+    }
+    return out;
+  };
+
+  merged.vocab = mergeMap(local.vocab, remote?.vocab);
+  merged.books = mergeMap(local.books, remote?.books);
+
+  const bmKeys = new Set([
+    ...Object.keys(local.bookmarks || {}),
+    ...Object.keys(remote?.bookmarks || {}),
+  ]);
+  for (const sk of bmKeys) {
+    const sub = mergeMap(local.bookmarks?.[sk], remote?.bookmarks?.[sk]);
+    if (Object.keys(sub).length > 0) {
+      merged.bookmarks[sk] = sub;
+    }
+  }
+
+  saveSyncTombstones(merged);
+  return merged;
+}
+
+function recordLocalTombstone(category, key, subKey = null, ts = Date.now()) {
+  if (!key) return;
+  const t = getSyncTombstones();
+  if (category === 'bookmarks') {
+    if (!subKey) return;
+    if (!t.bookmarks[key] || typeof t.bookmarks[key] !== 'object') t.bookmarks[key] = {};
+    t.bookmarks[key][subKey] = ts;
+  } else if (t[category]) {
+    t[category][key] = ts;
+  }
+  saveSyncTombstones(t);
+}
+
+function clearLocalTombstone(category, key, subKey = null) {
+  if (!key) return;
+  const t = getSyncTombstones();
+  let changed = false;
+  if (category === 'bookmarks') {
+    if (subKey && t.bookmarks?.[key] && subKey in t.bookmarks[key]) {
+      delete t.bookmarks[key][subKey];
+      changed = true;
+    }
+  } else if (t[category] && key in t[category]) {
+    delete t[category][key];
+    changed = true;
+  }
+  if (changed) saveSyncTombstones(t);
+}
+
+function emitLocalDataChanged(detail) {
+  dispatchEventSafe('folio:local-data-changed', detail);
+}
+
+/* =========================================================================
  * Books API
  * ========================================================================= */
 
@@ -190,15 +343,55 @@ export async function getBook(id) {
   return book || null;
 }
 
-export async function saveBook(book) {
+export async function getBookBySyncKey(syncKey) {
+  if (!syncKey) return null;
+  const all = await getAllBooks();
+  return all.find((b) => (b.syncKey || computeBookSyncKey(b)) === syncKey) || null;
+}
+
+export async function backfillBookSyncKeys() {
+  const all = await getAllBooks();
+  const updated = [];
+  for (const book of all) {
+    const sk = book.syncKey || computeBookSyncKey(book);
+    const needsUpdate =
+      book.syncKey !== sk ||
+      typeof book.metaUpdatedAt !== 'number' ||
+      typeof book.progressUpdatedAt !== 'number' ||
+      !book.deletedBookmarks ||
+      typeof book.deletedBookmarks !== 'object';
+    if (needsUpdate) {
+      const next = {
+        ...book,
+        syncKey: sk,
+        metaUpdatedAt: typeof book.metaUpdatedAt === 'number' ? book.metaUpdatedAt : book.createdAt || 0,
+        progressUpdatedAt:
+          typeof book.progressUpdatedAt === 'number' ? book.progressUpdatedAt : book.lastReadAt || 0,
+        deletedBookmarks:
+          book.deletedBookmarks && typeof book.deletedBookmarks === 'object'
+            ? { ...book.deletedBookmarks }
+            : {},
+      };
+      await runTransaction(STORE_BOOKS, 'readwrite', (store) => store.put(next));
+      updated.push(next);
+    } else {
+      updated.push(book);
+    }
+  }
+  return updated;
+}
+
+export async function saveBook(book, { silentSync = false } = {}) {
   if (!book || typeof book !== 'object') {
     throw new Error('Invalid book object');
   }
 
   const now = Date.now();
   const chapters = Array.isArray(book.chapters) ? book.chapters : [];
+  const syncKey = book.syncKey || computeBookSyncKey({ ...book, chapters });
   const record = {
     id: book.id || generateId('book'),
+    syncKey,
     title: String(book.title || 'Untitled Book').trim(),
     author: String(book.author || 'Unknown Author').trim(),
     format: String(book.format || 'txt').toLowerCase(),
@@ -206,6 +399,8 @@ export async function saveBook(book) {
     coverImage: book.coverImage || null,
     createdAt: book.createdAt || now,
     lastReadAt: book.lastReadAt || now,
+    metaUpdatedAt: typeof book.metaUpdatedAt === 'number' ? book.metaUpdatedAt : now,
+    progressUpdatedAt: typeof book.progressUpdatedAt === 'number' ? book.progressUpdatedAt : 0,
     wordCount:
       typeof book.wordCount === 'number' && book.wordCount > 0
         ? book.wordCount
@@ -214,35 +409,67 @@ export async function saveBook(book) {
     chapters,
     progress: { ...defaultProgress(), ...(book.progress || {}) },
     bookmarks: Array.isArray(book.bookmarks) ? book.bookmarks : [],
+    deletedBookmarks:
+      book.deletedBookmarks && typeof book.deletedBookmarks === 'object'
+        ? { ...book.deletedBookmarks }
+        : {},
   };
 
   await runTransaction(STORE_BOOKS, 'readwrite', (store) => store.put(record));
   dispatchEventSafe('folio:books-changed', { action: 'save', id: record.id });
+  if (!silentSync) {
+    clearLocalTombstone('books', record.syncKey);
+    emitLocalDataChanged({ kind: 'book', id: record.id, syncKey: record.syncKey });
+  }
   return record;
 }
 
-export async function deleteBook(id) {
+export async function putBookFromSync(record) {
+  return saveBook(record, { silentSync: true });
+}
+
+export async function deleteBook(id, { silentSync = false } = {}) {
   if (!id) return;
   const existing = await getBook(id);
-  if (existing && existing.isDemo) {
+  if (existing && existing.isDemo && !silentSync) {
     markDemosCleared();
   }
   await runTransaction(STORE_BOOKS, 'readwrite', (store) => store.delete(id));
   dispatchEventSafe('folio:books-changed', { action: 'delete', id });
+  if (!silentSync && existing) {
+    const syncKey = existing.syncKey || computeBookSyncKey(existing);
+    recordLocalTombstone('books', syncKey);
+    emitLocalDataChanged({ kind: 'book', id, syncKey });
+  }
 }
 
-export async function updateBookProgress(bookId, progress = {}) {
+export async function deleteBookFromSync(id) {
+  return deleteBook(id, { silentSync: true });
+}
+
+export async function updateBookProgress(bookId, progress = {}, { silentSync = false } = {}) {
   const book = await getBook(bookId);
   if (!book) return null;
 
+  const now = Date.now();
+  const syncKey = book.syncKey || computeBookSyncKey(book);
+  book.syncKey = syncKey;
   book.progress = {
     ...defaultProgress(),
     ...(book.progress || {}),
     ...(progress && typeof progress === 'object' ? progress : {}),
   };
-  book.lastReadAt = Date.now();
+  book.lastReadAt = now;
+  book.progressUpdatedAt =
+    typeof progress?.progressUpdatedAt === 'number' ? progress.progressUpdatedAt : now;
+  if (!book.deletedBookmarks || typeof book.deletedBookmarks !== 'object') {
+    book.deletedBookmarks = {};
+  }
 
   await runTransaction(STORE_BOOKS, 'readwrite', (store) => store.put(book));
+  if (!silentSync) {
+    emitLocalDataChanged({ kind: 'progress', id: book.id, syncKey });
+  }
   return book;
 }
 
@@ -252,7 +479,8 @@ export async function updateBookProgress(bookId, progress = {}) {
  */
 export async function updateBookMetadata(
   bookId,
-  { title, author, coverColor, coverImage } = {}
+  { title, author, coverColor, coverImage } = {},
+  { silentSync = false } = {}
 ) {
   const book = await getBook(bookId);
   if (!book) return null;
@@ -272,17 +500,23 @@ export async function updateBookMetadata(
   if (coverImage !== undefined) {
     book.coverImage = coverImage || null;
   }
+  book.metaUpdatedAt = Date.now();
 
-  return saveBook(book);
+  return saveBook(book, { silentSync });
 }
 
-export async function addBookmark(bookId, bookmark = {}) {
+export async function addBookmark(bookId, bookmark = {}, { silentSync = false } = {}) {
   const book = await getBook(bookId);
   if (!book) return null;
 
   if (!Array.isArray(book.bookmarks)) {
     book.bookmarks = [];
   }
+  if (!book.deletedBookmarks || typeof book.deletedBookmarks !== 'object') {
+    book.deletedBookmarks = {};
+  }
+  const syncKey = book.syncKey || computeBookSyncKey(book);
+  book.syncKey = syncKey;
 
   const chapterIndex = Number.isFinite(bookmark.chapterIndex) ? bookmark.chapterIndex : 0;
   const paragraphIndex = Number.isFinite(bookmark.paragraphIndex) ? bookmark.paragraphIndex : 0;
@@ -305,20 +539,40 @@ export async function addBookmark(bookId, bookmark = {}) {
     createdAt: bookmark.createdAt || Date.now(),
   };
 
+  delete book.deletedBookmarks[entry.id];
   book.bookmarks.push(entry);
   await runTransaction(STORE_BOOKS, 'readwrite', (store) => store.put(book));
   dispatchEventSafe('folio:books-changed', { action: 'bookmark-add', id: bookId, bookmark: entry });
+  if (!silentSync) {
+    clearLocalTombstone('bookmarks', syncKey, entry.id);
+    emitLocalDataChanged({ kind: 'bookmark', id: entry.id, syncKey });
+  }
   return entry;
 }
 
-export async function removeBookmark(bookId, bookmarkId) {
+export async function removeBookmark(bookId, bookmarkId, { silentSync = false } = {}) {
   const book = await getBook(bookId);
   if (!book) return [];
 
+  const now = Date.now();
+  const syncKey = book.syncKey || computeBookSyncKey(book);
+  book.syncKey = syncKey;
+  if (!book.deletedBookmarks || typeof book.deletedBookmarks !== 'object') {
+    book.deletedBookmarks = {};
+  }
+
   const list = Array.isArray(book.bookmarks) ? book.bookmarks : [];
   book.bookmarks = list.filter((bm) => bm.id !== bookmarkId);
+  if (bookmarkId) {
+    book.deletedBookmarks[bookmarkId] = now;
+  }
+
   await runTransaction(STORE_BOOKS, 'readwrite', (store) => store.put(book));
   dispatchEventSafe('folio:books-changed', { action: 'bookmark-remove', id: bookId, bookmarkId });
+  if (!silentSync && bookmarkId) {
+    recordLocalTombstone('bookmarks', syncKey, bookmarkId, now);
+    emitLocalDataChanged({ kind: 'bookmark', id: bookmarkId, syncKey });
+  }
   return book.bookmarks;
 }
 
@@ -358,7 +612,7 @@ export async function getVocabByLemma(lemma) {
   );
 }
 
-export async function saveVocabItem(item) {
+export async function saveVocabItem(item, { silentSync = false } = {}) {
   if (!item || typeof item !== 'object') {
     throw new Error('Invalid vocab item');
   }
@@ -410,28 +664,48 @@ export async function saveVocabItem(item) {
         ? item.examples
         : existing?.examples || [],
     createdAt: existing?.createdAt || item.createdAt || now,
-    updatedAt: now,
-    status: existing?.status || item.status || 'new',
-    srs: existing?.srs ? { ...defaultSrs, ...existing.srs } : { ...defaultSrs, ...(item.srs || {}) },
+    updatedAt: silentSync && typeof item.updatedAt === 'number' ? item.updatedAt : now,
+    status: silentSync ? (item.status || existing?.status || 'new') : (existing?.status || item.status || 'new'),
+    srs: silentSync && item.srs
+      ? { ...defaultSrs, ...item.srs }
+      : existing?.srs
+        ? { ...defaultSrs, ...existing.srs }
+        : { ...defaultSrs, ...(item.srs || {}) },
   };
 
   await runTransaction(STORE_VOCAB, 'readwrite', (store) => store.put(record));
   dispatchEventSafe('folio:vocab-changed', { action: 'save', item: record });
-  if (getSettings().lexilabAutoSync !== false) {
-    pushWordToLexiLab(record).catch(() => {});
+  if (!silentSync) {
+    clearLocalTombstone('vocab', record.id);
+    emitLocalDataChanged({ kind: 'vocab', id: record.id });
+    if (getSettings().lexilabAutoSync !== false) {
+      pushWordToLexiLab(record).catch(() => {});
+    }
   }
   return record;
 }
 
-export async function deleteVocabItem(id) {
+export async function putVocabFromSync(record) {
+  return saveVocabItem(record, { silentSync: true });
+}
+
+export async function deleteVocabItem(id, { silentSync = false } = {}) {
   if (!id) return;
   const key = id.startsWith('vocab_') ? id : `vocab_${normalizeKeyToken(id)}`;
   const existing = await runTransaction(STORE_VOCAB, 'readonly', (store) => store.get(key));
   await runTransaction(STORE_VOCAB, 'readwrite', (store) => store.delete(key));
   dispatchEventSafe('folio:vocab-changed', { action: 'delete', id: key });
-  if (existing && getSettings().lexilabAutoSync !== false) {
-    removeWordFromLexiLab(existing).catch(() => {});
+  if (!silentSync) {
+    recordLocalTombstone('vocab', key);
+    emitLocalDataChanged({ kind: 'vocab', id: key });
+    if (existing && getSettings().lexilabAutoSync !== false) {
+      removeWordFromLexiLab(existing).catch(() => {});
+    }
   }
+}
+
+export async function deleteVocabFromSync(id) {
+  return deleteVocabItem(id, { silentSync: true });
 }
 
 /**
@@ -505,6 +779,7 @@ export async function recordFlashcardReview(id, quality) {
 
   await runTransaction(STORE_VOCAB, 'readwrite', (store) => store.put(item));
   dispatchEventSafe('folio:vocab-changed', { action: 'review', item });
+  emitLocalDataChanged({ kind: 'vocab', id: item.id });
   return item;
 }
 

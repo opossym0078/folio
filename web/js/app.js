@@ -41,6 +41,14 @@ import {
   syncAllToLexiLab,
 } from './lexilab-sync.js';
 import {
+  initCloudSyncLifecycle,
+  syncCloudNow,
+  getCloudSyncStatus,
+  encodeSyncPairingCode,
+  exportVocabBackupJson,
+  importVocabBackupJson,
+} from './cloud-sync.js';
+import {
   preloadQuickDict,
   GEMINI_FALLBACK_MODELS,
   testAiConnection,
@@ -1176,7 +1184,7 @@ function renderSettingsModalShell(modal) {
               <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
             </svg>
           </span>
-          <span>LexiLab</span>
+          <span>Синхронизация</span>
         </button>
 
         <button type="button" class="settings-nav__item ${activeSettingsTab === 'advanced' ? 'is-active' : ''}" data-settings-tab="advanced" role="tab">
@@ -1446,13 +1454,20 @@ function buildSettingsPaneBodyHTML(tab) {
 
   if (tab === 'lexilab') {
     const lexilabStatus = getLexiLabSyncStatus();
-    const isConnected = lexilabStatus.hasGistToken || lexilabStatus.hasLocalOriginLexiLab;
+    const cloudStatus = getCloudSyncStatus();
+    const isConnected = Boolean(
+      cloudStatus?.connected ||
+      cloudStatus?.hasGistToken ||
+      lexilabStatus.hasGistToken ||
+      lexilabStatus.hasLocalOriginLexiLab
+    );
     const hasSavedFolioToken = Boolean(String(s.lexilabToken || '').trim());
+    const canCopyCode = Boolean(encodeSyncPairingCode());
 
     return `
       <div class="settings-pane__header">
-        <h3 class="settings-pane__title">Синхронизация с LexiLab</h3>
-        <p class="settings-pane__desc">Слова из книг попадают в колоду «Книги (Folio)» в LexiLab</p>
+        <h3 class="settings-pane__title">Облачная синхронизация</h3>
+        <p class="settings-pane__desc">Словарь, книги, закладки и место чтения между ПК и телефоном</p>
       </div>
 
       <div class="lexilab-status-banner ${isConnected ? 'is-connected' : ''}" id="settings-lexilab-banner">
@@ -1460,10 +1475,10 @@ function buildSettingsPaneBodyHTML(tab) {
           <span class="lexilab-status-banner__dot" aria-hidden="true"></span>
           <div>
             <div class="lexilab-status-banner__title" id="settings-lexilab-status-title">
-              ${escapeHtml(formatLexiLabStatusTitle(lexilabStatus))}
+              ${escapeHtml(formatCloudBannerTitle(cloudStatus, lexilabStatus))}
             </div>
             <div class="lexilab-status-banner__sub" id="settings-lexilab-status">
-              ${escapeHtml(formatLexiLabStatusText(lexilabStatus))}
+              ${escapeHtml(formatCloudBannerSub(cloudStatus, lexilabStatus))}
             </div>
           </div>
         </div>
@@ -1472,8 +1487,19 @@ function buildSettingsPaneBodyHTML(tab) {
       <div class="settings-card">
         <div class="setting-row">
           <div>
-            <div class="setting-label">Автоматически добавлять слова в LexiLab</div>
-            <div class="setting-hint">Синхронизировать при сохранении и удалении слов</div>
+            <div class="setting-label">Синхронизировать книги и место чтения</div>
+            <div class="setting-hint">Книги, позиция абзаца и закладки через ваш приватный Gist</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="set-cloud-sync-books" ${s.cloudSyncBooks !== false ? 'checked' : ''}>
+            <span class="toggle-switch__track"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Отправлять слова в LexiLab</div>
+            <div class="setting-hint">Новые слова попадают в колоду «Книги (Folio)»</div>
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="set-lexilab-autosync" ${s.lexilabAutoSync !== false ? 'checked' : ''}>
@@ -1482,21 +1508,22 @@ function buildSettingsPaneBodyHTML(tab) {
         </div>
 
         <div class="setting-row setting-row--stack">
-          <label class="setting-label" for="set-lexilab-code">Код подключения или GitHub-токен</label>
-          <div class="setting-hint" style="margin-top: 0;">
-            На <strong>opossym0078.github.io</strong> работает автоматически. Для других устройств вставьте код <code>LL1:...</code> или токен <code>gist</code>.
-          </div>
+          <label class="setting-label" for="set-lexilab-code">Код синхронизации (LL1:... или GitHub-токен)</label>
           <div class="setting-inline-row">
             <input id="set-lexilab-code" class="setting-input" type="password" autocomplete="off"
-              placeholder="Код LL1:... или токен ghp_...">
+              placeholder="Вставьте код LL1:... с ПК или из LexiLab">
             <button type="button" id="btn-lexilab-connect" class="btn btn--secondary btn--sm">Подключить</button>
             ${hasSavedFolioToken ? `<button type="button" id="btn-lexilab-disconnect" class="btn btn--danger btn--sm">Отключить</button>` : ''}
           </div>
         </div>
 
         <div class="lexilab-actions-row">
-          <button type="button" id="btn-lexilab-sync-now" class="btn btn--soft btn--sm">Отправить все слова сейчас</button>
-          <a href="${escapeAttr(LEXILAB_URL)}" target="_blank" rel="noopener" class="btn btn--ghost btn--sm">Открыть LexiLab ↗</a>
+          <button type="button" id="btn-lexilab-sync-now" class="btn btn--primary btn--sm">Синхронизировать</button>
+          <button type="button" id="btn-copy-pairing-code" class="btn btn--soft btn--sm" ${canCopyCode ? '' : 'disabled'}>Код для телефона</button>
+          <button type="button" id="btn-export-vocab-json" class="btn btn--secondary btn--sm">Экспорт JSON</button>
+          <button type="button" id="btn-import-vocab-json" class="btn btn--secondary btn--sm">Импорт JSON</button>
+          <input type="file" id="input-import-vocab-json" accept=".json,application/json" hidden>
+          <a href="${escapeAttr(LEXILAB_URL)}" target="_blank" rel="noopener" class="btn btn--ghost btn--sm">LexiLab ↗</a>
         </div>
       </div>
     `;
@@ -1734,21 +1761,30 @@ function bindSettingsPaneEvents(pane, modal) {
     });
   });
 
-  // LexiLab tab
+  // Sync & LexiLab tab
+  pane.querySelector('#set-cloud-sync-books')?.addEventListener('change', (e) => {
+    saveSettings({ cloudSyncBooks: Boolean(e.target.checked) });
+    refreshLexiLabStatusInModal();
+  });
+
   pane.querySelector('#set-lexilab-autosync')?.addEventListener('change', (e) => {
     saveSettings({ lexilabAutoSync: Boolean(e.target.checked) });
-    refreshLexiLabStatusInModal(getLexiLabSyncStatus());
+    refreshLexiLabStatusInModal();
   });
 
   const lexilabCodeInput = pane.querySelector('#set-lexilab-code');
   const lexilabConnectBtn = pane.querySelector('#btn-lexilab-connect');
   const lexilabDisconnectBtn = pane.querySelector('#btn-lexilab-disconnect');
   const lexilabSyncNowBtn = pane.querySelector('#btn-lexilab-sync-now');
+  const copyPairingBtn = pane.querySelector('#btn-copy-pairing-code');
+  const exportJsonBtn = pane.querySelector('#btn-export-vocab-json');
+  const importJsonBtn = pane.querySelector('#btn-import-vocab-json');
+  const importJsonInput = pane.querySelector('#input-import-vocab-json');
 
   lexilabConnectBtn?.addEventListener('click', async () => {
     const raw = lexilabCodeInput?.value.trim() || '';
     if (!raw) {
-      showToast('Вставьте код LL1:... из LexiLab или GitHub-токен', 'info');
+      showToast('Вставьте код LL1:... с другого устройства или GitHub-токен', 'info');
       return;
     }
     lexilabConnectBtn.disabled = true;
@@ -1756,13 +1792,15 @@ function bindSettingsPaneEvents(pane, modal) {
     lexilabConnectBtn.textContent = 'Подключение...';
     try {
       await connectLexiLab(raw);
-      showToast('LexiLab подключён и синхронизирован', 'success');
+      await syncCloudNow({ throwOnError: true });
+      triggerHaptic('success');
+      showToast('Облако подключено и синхронизировано', 'success');
       if (settingsModalOpen && activeSettingsTab === 'lexilab') {
         pane.innerHTML = renderSettingsPaneHTML('lexilab');
         bindSettingsPaneEvents(pane, modal);
       }
     } catch (err) {
-      showToast(err?.message || 'Не удалось подключить LexiLab', 'error');
+      showToast(err?.message || 'Не удалось подключить синхронизацию', 'error');
       lexilabConnectBtn.disabled = false;
       lexilabConnectBtn.textContent = prevLabel;
     }
@@ -1770,7 +1808,7 @@ function bindSettingsPaneEvents(pane, modal) {
 
   lexilabDisconnectBtn?.addEventListener('click', () => {
     disconnectLexiLab();
-    showToast('Токен LexiLab отключён в Folio', 'info');
+    showToast('Облачный токен отключён на этом устройстве', 'info');
     if (settingsModalOpen && activeSettingsTab === 'lexilab') {
       pane.innerHTML = renderSettingsPaneHTML('lexilab');
       bindSettingsPaneEvents(pane, modal);
@@ -1778,25 +1816,86 @@ function bindSettingsPaneEvents(pane, modal) {
   });
 
   lexilabSyncNowBtn?.addEventListener('click', async () => {
+    triggerHaptic('tap');
     lexilabSyncNowBtn.disabled = true;
     const prevLabel = lexilabSyncNowBtn.textContent;
-    lexilabSyncNowBtn.textContent = 'Отправка...';
+    lexilabSyncNowBtn.textContent = 'Синхронизация...';
     try {
+      const cloudRes = await syncCloudNow({ throwOnError: true });
       const items = await getAllVocab();
-      const res = await syncAllToLexiLab(items, { throwOnError: true });
-      refreshLexiLabStatusInModal(getLexiLabSyncStatus());
-      if (res.gistSynced) {
-        showToast(`Отправлено в LexiLab (облако): ${items.length} слов`, 'success');
-      } else if (res.localCount > 0) {
-        showToast(`Синхронизировано локально с LexiLab: ${res.localCount} слов`, 'success');
+      const lexiRes = getSettings().lexilabAutoSync !== false
+        ? await syncAllToLexiLab(items, { throwOnError: false }).catch(() => ({ gistSynced: false, localCount: 0 }))
+        : { gistSynced: false, localCount: 0 };
+      refreshLexiLabStatusInModal();
+      const addedBooks = Number(cloudRes?.booksAdded || 0);
+      const addedVocab = Number(cloudRes?.vocabAdded || 0);
+      if (addedBooks > 0 || addedVocab > 0) {
+        showToast(formatSyncDeltaToast(addedBooks, addedVocab), 'success');
+      } else if (cloudRes?.synced || lexiRes.gistSynced) {
+        showToast('Синхронизация завершена · всё актуально', 'success');
+      } else if (lexiRes.localCount > 0) {
+        showToast(`Синхронизировано локально: ${lexiRes.localCount} слов`, 'success');
       } else {
-        showToast(`Слов в словаре: ${items.length}. Вставьте код LL1:... для синхронизации между устройствами`, 'info');
+        showToast('Вставьте код LL1:... для синхронизации между устройствами', 'info');
       }
     } catch (err) {
-      showToast(err?.message || 'Ошибка синхронизации с LexiLab', 'error');
+      showToast(err?.message || 'Ошибка облачной синхронизации', 'error');
     } finally {
       lexilabSyncNowBtn.disabled = false;
       lexilabSyncNowBtn.textContent = prevLabel;
+    }
+  });
+
+  copyPairingBtn?.addEventListener('click', async () => {
+    triggerHaptic('tap');
+    const code = encodeSyncPairingCode();
+    if (!code) {
+      showToast('Сначала подключите облако на этом устройстве', 'info');
+      return;
+    }
+    await copyTextToClipboard(code, 'Код скопирован — вставьте его в Folio на телефоне');
+  });
+
+  exportJsonBtn?.addEventListener('click', async () => {
+    try {
+      const jsonText = await exportVocabBackupJson();
+      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `folio-vocab-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('Резервная копия словаря сохранена (JSON)', 'success');
+    } catch (err) {
+      showToast(err?.message || 'Не удалось экспортировать словарь', 'error');
+    }
+  });
+
+  importJsonBtn?.addEventListener('click', () => {
+    importJsonInput?.click();
+  });
+
+  importJsonInput?.addEventListener('change', async () => {
+    const file = importJsonInput.files?.[0];
+    importJsonInput.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = await importVocabBackupJson(text);
+      const imported = Number(res?.imported ?? res?.added ?? 0);
+      await refreshNavBadges();
+      if (currentView === 'vocab') {
+        await renderVocabView({
+          onGoToLibrary: () => navigateTo('library'),
+          onGoToFlashcards: () => navigateTo('flashcards'),
+        });
+      }
+      showToast(`Импортировано слов: ${imported}`, 'success');
+    } catch (err) {
+      showToast(err?.message || 'Неверный формат JSON-резервной копии', 'error');
     }
   });
 
@@ -1941,42 +2040,46 @@ function bindSettingsPaneEvents(pane, modal) {
   });
 }
 
-function formatLexiLabStatusTitle(status) {
-  if (!status) return 'Локальный режим';
-  if (status.state === 'syncing') return 'Синхронизация с LexiLab...';
-  if (status.state === 'error') return 'Ошибка синхронизации';
-  if (status.hasGistToken) return 'Подключён к GitHub Gist';
-  if (status.hasLocalOriginLexiLab) return 'Локальный синк активен';
+function formatCloudBannerTitle(cloud, lexi) {
+  if (cloud?.syncing || cloud?.state === 'syncing' || lexi?.state === 'syncing') {
+    return 'Синхронизация с облаком...';
+  }
+  if (cloud?.state === 'error' || lexi?.state === 'error') {
+    return 'Ошибка синхронизации';
+  }
+  if (cloud?.connected || cloud?.hasGistToken || lexi?.hasGistToken) {
+    return 'Облако подключено (GitHub Gist)';
+  }
+  if (lexi?.hasLocalOriginLexiLab) {
+    return 'Локальный синк с LexiLab активен';
+  }
   return 'Облако не подключено';
 }
 
-function formatLexiLabStatusText(status) {
-  if (!status) return '';
-  if (status.state === 'syncing') return 'Отправляем изменения в LexiLab...';
-  if (status.state === 'error' && status.error) {
-    return status.error;
+function formatCloudBannerSub(cloud, lexi) {
+  if (cloud?.syncing || cloud?.state === 'syncing' || lexi?.state === 'syncing') {
+    return 'Обмениваемся книгами, позицией чтения и словарём...';
   }
+  if (cloud?.error) return cloud.error;
+  if (lexi?.state === 'error' && lexi?.error) return lexi.error;
 
   let base = '';
-  const autoNote = status.enabled ? 'автосинк активен' : 'автосинк выключен';
-  if (status.hasGistToken) {
-    base =
-      status.gistSource === 'shared-origin'
-        ? `Токен обнаружен из LexiLab · ${autoNote}`
-        : `Колода «Книги (Folio)» · ${autoNote}`;
-  } else if (status.hasLocalOriginLexiLab) {
-    base = `Общий домен github.io · ${autoNote}`;
+  if (cloud?.connected || cloud?.hasGistToken || lexi?.hasGistToken) {
+    base = 'Книги, закладки, прогресс и словарь синхронизируются автоматически';
+  } else if (lexi?.hasLocalOriginLexiLab) {
+    base = 'Общий домен github.io · вставьте код LL1:... для синхронизации с телефоном';
   } else {
-    base = 'Вставьте код LL1:... для синхронизации между устройствами';
+    base = 'Вставьте код LL1:... с ПК или из LexiLab для синхронизации между устройствами';
   }
 
-  if (status.lastSync) {
+  const last = cloud?.lastSync || lexi?.lastSync;
+  if (last) {
     try {
-      const formatted = new Date(status.lastSync).toLocaleTimeString('ru-RU', {
+      const formatted = new Date(last).toLocaleTimeString('ru-RU', {
         hour: '2-digit',
         minute: '2-digit',
       });
-      return `${base} · синхр. в ${formatted}`;
+      return `${base} · ${formatted}`;
     } catch {
       return base;
     }
@@ -1984,17 +2087,28 @@ function formatLexiLabStatusText(status) {
   return base;
 }
 
-function refreshLexiLabStatusInModal(status) {
+function formatSyncDeltaToast(booksAdded, vocabAdded) {
+  const parts = [];
+  if (booksAdded > 0) parts.push(`+${booksAdded} книг`);
+  if (vocabAdded > 0) parts.push(`+${vocabAdded} слов`);
+  return `Синхронизировано: ${parts.join(', ')}`;
+}
+
+function refreshLexiLabStatusInModal() {
   if (!settingsModalOpen || activeSettingsTab !== 'lexilab') return;
-  const s = status || getLexiLabSyncStatus();
+  const lexi = getLexiLabSyncStatus();
+  const cloud = getCloudSyncStatus();
   const banner = document.getElementById('settings-lexilab-banner');
   const titleEl = document.getElementById('settings-lexilab-status-title');
   const subEl = document.getElementById('settings-lexilab-status');
+  const copyBtn = document.getElementById('btn-copy-pairing-code');
+  const connected = Boolean(cloud?.connected || cloud?.hasGistToken || lexi?.hasGistToken || lexi?.hasLocalOriginLexiLab);
   if (banner) {
-    banner.classList.toggle('is-connected', Boolean(s.hasGistToken || s.hasLocalOriginLexiLab));
+    banner.classList.toggle('is-connected', connected);
   }
-  if (titleEl) titleEl.textContent = formatLexiLabStatusTitle(s);
-  if (subEl) subEl.textContent = formatLexiLabStatusText(s);
+  if (titleEl) titleEl.textContent = formatCloudBannerTitle(cloud, lexi);
+  if (subEl) subEl.textContent = formatCloudBannerSub(cloud, lexi);
+  if (copyBtn) copyBtn.disabled = !encodeSyncPairingCode();
 }
 
 /* =========================================================================
@@ -2201,8 +2315,30 @@ async function bootstrap() {
     showPwaUpdateToast(e.detail || {});
   });
 
-  window.addEventListener('folio:lexilab-status', (e) => {
-    refreshLexiLabStatusInModal(e.detail);
+  window.addEventListener('folio:lexilab-status', () => {
+    refreshLexiLabStatusInModal();
+  });
+
+  window.addEventListener('folio:cloud-sync-status', () => {
+    refreshLexiLabStatusInModal();
+  });
+
+  window.addEventListener('folio:cloud-sync-applied', (e) => {
+    const d = e.detail || {};
+    refreshNavBadges();
+    if (currentView === 'library') {
+      renderLibraryView().catch(() => {});
+    } else if (currentView === 'vocab') {
+      renderVocabView({
+        onGoToLibrary: () => navigateTo('library'),
+        onGoToFlashcards: () => navigateTo('flashcards'),
+      }).catch(() => {});
+    }
+    const booksAdded = Number(d.booksAdded || 0);
+    const vocabAdded = Number(d.vocabAdded || 0);
+    if (booksAdded > 0 || vocabAdded > 0) {
+      showToast(formatSyncDeltaToast(booksAdded, vocabAdded), 'success');
+    }
   });
 
   window.addEventListener('folio:open-settings', (e) => {
@@ -2226,6 +2362,13 @@ async function bootstrap() {
   } catch (err) {
     console.error('[Folio] Storage init failed:', err);
     showToast('Не удалось инициализировать локальное хранилище', 'error');
+  }
+
+  // 6b. Start cross-device cloud sync lifecycle (Gist pull/push on online/focus/changes)
+  try {
+    initCloudSyncLifecycle();
+  } catch {
+    // Non-fatal
   }
 
   // 7. Render initial view & badges immediately

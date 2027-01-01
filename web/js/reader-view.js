@@ -21,6 +21,7 @@ import {
 import { translateText, prewarmChapterWords } from './translate-api.js';
 import { speakSentence, stopSpeech } from './tts.js';
 import { normalizeWord, analyzeWordForm } from './morphology.js';
+import { flushCloudPush } from './cloud-sync.js';
 import {
   openWordPopover,
   closeWordPopover,
@@ -109,9 +110,11 @@ export async function openBookInReader(bookId, cbs = {}) {
   chapterIndex = Math.max(0, Math.min(book.progress?.chapterIndex || 0, maxChapter));
   pageIndex = Math.max(0, book.progress?.pageIndex || 0);
 
+  const savedParaIdx = Number(book.progress?.paragraphIndex);
   attachGlobalListeners();
   renderReaderShell();
   renderCurrentChapter({
+    targetParagraphIndex: Number.isFinite(savedParaIdx) && savedParaIdx > 0 ? savedParaIdx : undefined,
     restoreScrollRatio: readingMode === 'scroll' ? (book.progress?.scrollRatio || 0) : 0,
     targetPageIndex: readingMode === 'paginated' ? pageIndex : 0,
   });
@@ -130,6 +133,7 @@ export function getReaderContextActions() {
     toggleFocus: () => setFocusMode(!focusMode),
     backToLibrary: () => {
       saveProgressNow();
+      flushCloudPush().catch(() => {});
       callbacks.onBackToLibrary();
     },
     getCurrentBook: () => currentBook,
@@ -307,6 +311,7 @@ function renderReaderShell() {
 function bindToolbarEvents(container) {
   container.querySelector('#btn-reader-back')?.addEventListener('click', () => {
     saveProgressNow();
+    flushCloudPush().catch(() => {});
     callbacks.onBackToLibrary();
   });
 
@@ -980,10 +985,14 @@ function renderCurrentChapter(options = {}) {
     });
 
     window.requestAnimationFrame(() => {
-      if (Number.isFinite(options.targetParagraphIndex)) {
+      if (Number.isFinite(options.targetParagraphIndex) && options.targetParagraphIndex >= 0) {
         const targetEl = stage.querySelector(`[data-para-index="${options.targetParagraphIndex}"]`);
         if (targetEl) {
-          targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const elTop = targetEl.getBoundingClientRect().top + window.scrollY;
+          window.scrollTo({ top: Math.max(0, Math.round(elTop - 28)), behavior: 'instant' });
+        } else if (options.restoreScrollRatio && options.restoreScrollRatio > 0) {
+          const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+          window.scrollTo({ top: Math.round(maxScroll * options.restoreScrollRatio), behavior: 'instant' });
         } else {
           window.scrollTo({ top: 0, behavior: 'instant' });
         }
@@ -2000,20 +2009,23 @@ function findVisibleParagraphIndex() {
 
   if (readingMode === 'paginated') {
     const mask = document.getElementById('reader-spread-mask') || document.getElementById('reader-paginated-viewport');
-    const maskLeft = mask ? mask.getBoundingClientRect().left : 0;
+    const maskRect = mask ? mask.getBoundingClientRect() : { left: 0, right: window.innerWidth, top: 0 };
     for (const el of wraps) {
       const rect = el.getBoundingClientRect();
-      if (rect.right > maskLeft + 10) {
+      if (
+        rect.right > maskRect.left + 8 &&
+        rect.left < maskRect.right - 8 &&
+        rect.bottom > maskRect.top
+      ) {
         return Number(el.dataset.paraIndex) || 0;
       }
     }
     return 0;
   }
 
-  const threshold = 64;
   for (const el of wraps) {
     const rect = el.getBoundingClientRect();
-    if (rect.bottom >= threshold) {
+    if (rect.bottom > 48 || rect.top >= 12) {
       return Number(el.dataset.paraIndex) || 0;
     }
   }
@@ -2149,6 +2161,7 @@ function saveProgressNow() {
     pageIndex,
     scrollRatio,
     percent,
+    progressUpdatedAt: Date.now(),
   };
   currentBook.progress = progress;
   updateBookProgress(currentBook.id, progress).catch(() => {});
@@ -2337,6 +2350,7 @@ function handleKeyDown(e) {
     // 3) Clean reading state with no overlay open -> exit book back to Library
     e.preventDefault();
     saveProgressNow();
+    flushCloudPush().catch(() => {});
     callbacks.onBackToLibrary();
     return;
   }
@@ -2411,11 +2425,55 @@ function handleSelectionChange() {
   scheduleSelectionCheck(220);
 }
 
+function handleCloudProgressUpdated(e) {
+  if (!active || !currentBook) return;
+  const d = e.detail || {};
+  const matchesBook =
+    (d.bookId && d.bookId === currentBook.id) ||
+    (d.syncKey && currentBook.syncKey && d.syncKey === currentBook.syncKey);
+  if (!matchesBook) return;
+
+  const remoteBook = d.book || {};
+  if (Array.isArray(remoteBook.bookmarks)) {
+    currentBook.bookmarks = remoteBook.bookmarks;
+    updateBookmarkButtonUI();
+    if (tocOpen) {
+      const drawer = document.getElementById('toc-drawer');
+      if (drawer) renderTocDrawerContent(drawer);
+    }
+  }
+
+  const remoteProg = remoteBook.progress || d.progress;
+  if (!remoteProg) return;
+
+  const maxChapter = Math.max(0, (currentBook.chapters?.length || 1) - 1);
+  const nextCh = Math.max(0, Math.min(Number(remoteProg.chapterIndex) || 0, maxChapter));
+  const nextPara = Number(remoteProg.paragraphIndex) || 0;
+  const nextPage = Number(remoteProg.pageIndex) || 0;
+  const nextRatio = Number(remoteProg.scrollRatio) || 0;
+  const curPara = findVisibleParagraphIndex();
+
+  currentBook.progress = { ...(currentBook.progress || {}), ...remoteProg };
+
+  if (nextCh !== chapterIndex || Math.abs(nextPara - curPara) >= 1) {
+    chapterIndex = nextCh;
+    pageIndex = nextPage;
+    renderCurrentChapter({
+      targetParagraphIndex: nextPara > 0 ? nextPara : undefined,
+      restoreScrollRatio: readingMode === 'scroll' ? nextRatio : 0,
+      targetPageIndex: readingMode === 'paginated' ? nextPage : 0,
+      immediateLayout: true,
+    });
+    showToast('Продолжено с другого устройства', 'info');
+  }
+}
+
 function attachGlobalListeners() {
   window.addEventListener('scroll', handleWindowScroll, { passive: true });
   window.addEventListener('resize', handleWindowResize, { passive: true });
   window.addEventListener('folio:settings-changed', handleSettingsChanged);
   window.addEventListener('folio:vocab-changed', handleVocabChanged);
+  window.addEventListener('folio:cloud-progress-updated', handleCloudProgressUpdated);
   document.addEventListener('keydown', handleKeyDown, true);
   document.addEventListener('mousedown', handleDocumentMouseDown);
   document.addEventListener('selectionchange', handleSelectionChange);
@@ -2428,6 +2486,7 @@ function detachGlobalListeners() {
   window.removeEventListener('resize', handleWindowResize);
   window.removeEventListener('folio:settings-changed', handleSettingsChanged);
   window.removeEventListener('folio:vocab-changed', handleVocabChanged);
+  window.removeEventListener('folio:cloud-progress-updated', handleCloudProgressUpdated);
   document.removeEventListener('keydown', handleKeyDown, true);
   document.removeEventListener('mousedown', handleDocumentMouseDown);
   document.removeEventListener('selectionchange', handleSelectionChange);

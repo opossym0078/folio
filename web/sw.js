@@ -21,6 +21,7 @@ const APP_SHELL_ASSETS = [
   './js/config.js',
   './js/storage.js',
   './js/lexilab-sync.js',
+  './js/cloud-sync.js',
   './js/demo-books.js',
   './js/parsers.js',
   './js/morphology.js',

@@ -73,6 +73,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   lexilabToken: '',
   lexilabGistId: '',
   lexilabLastSync: '',
+  cloudSyncEnabled: true,
+  cloudSyncBooks: true,
+  cloudLastSync: '',
 });
 
 const backendState = {
