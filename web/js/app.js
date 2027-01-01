@@ -20,14 +20,19 @@ import {
   getBackendFeatures,
   registerAppServiceWorker,
   applyAppUpdate,
+  isNativeAndroid,
+  getNativeAppInfo,
+  triggerNativeUpdateCheck,
 } from './config.js';
 import {
   initStorage,
   getAllVocab,
   getDueFlashcards,
   getBook,
+  saveBook,
   deleteBook,
 } from './storage.js';
+import { parseBookFile } from './parsers.js';
 import {
   LEXILAB_URL,
   getLexiLabSyncStatus,
@@ -74,6 +79,163 @@ let tipTimer = null;
 let tipTarget = null;
 let tipVisible = false;
 let tipLastHiddenAt = 0;
+let incomingBookBusy = false;
+
+/* =========================================================================
+ * Native Android Helpers (Safe Insets, Haptics, Back & Incoming Books)
+ * ========================================================================= */
+
+function triggerHaptic(kind = 'tap') {
+  try {
+    window.FolioApp?.haptic?.(kind);
+  } catch {
+    // Web / non-Android no-op
+  }
+}
+
+function applyNativeInsets(detail = null) {
+  if (!isNativeAndroid()) return;
+  try {
+    const rawTop = detail && typeof detail.top === 'number'
+      ? detail.top
+      : Number(window.FolioApp?.insetTop?.() ?? 0);
+    const rawBottom = detail && typeof detail.bottom === 'number'
+      ? detail.bottom
+      : Number(window.FolioApp?.insetBottom?.() ?? 0);
+    const top = Number.isFinite(rawTop) && rawTop >= 0 ? Math.round(rawTop) : 0;
+    const bottom = Number.isFinite(rawBottom) && rawBottom >= 0 ? Math.round(rawBottom) : 0;
+    document.documentElement.style.setProperty('--safe-top', `${top}px`);
+    document.documentElement.style.setProperty('--safe-bottom', `${bottom}px`);
+  } catch {
+    // Non-fatal inset read failure
+  }
+}
+
+async function handleIncomingAndroidBook(rawDetail) {
+  if (!rawDetail || incomingBookBusy) return;
+  let info = rawDetail;
+  if (typeof rawDetail === 'string') {
+    const trimmed = rawDetail.trim();
+    if (!trimmed) return;
+    try {
+      info = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+  }
+  if (!info || !info.url) return;
+
+  incomingBookBusy = true;
+  const fileName = String(info.name || 'book.epub').trim() || 'book.epub';
+
+  try {
+    showToast(`Открываем «${fileName}»...`, 'info');
+    const resp = await fetch(info.url, { cache: 'no-store' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    try {
+      window.FolioApp?.clearIncomingBook?.();
+    } catch {
+      // Ignore clear errors
+    }
+
+    const file = new File([blob], fileName, { type: blob.type || '' });
+    const parsedBook = await parseBookFile(file);
+    if (!parsedBook || !Array.isArray(parsedBook.chapters) || parsedBook.chapters.length === 0) {
+      throw new Error('Не удалось извлечь текст из файла');
+    }
+
+    const saved = await saveBook(parsedBook);
+    triggerHaptic('success');
+    showToast(`Книга «${saved.title}» импортирована`, 'success');
+    await openBookById(saved.id);
+  } catch (err) {
+    console.error('[Folio] Incoming Android book import failed:', err);
+    try {
+      window.FolioApp?.clearIncomingBook?.();
+    } catch {
+      // Ignore
+    }
+    showToast(err?.message || 'Не удалось открыть файл книги', 'error');
+  } finally {
+    incomingBookBusy = false;
+  }
+}
+
+function handleNativeBackNavigation() {
+  if (contextMenuOpen) {
+    closeContextMenu();
+    return true;
+  }
+
+  const confirmEl = document.getElementById('confirm-modal');
+  if (confirmEl && !confirmEl.hidden) {
+    confirmEl.querySelector('#btn-confirm-cancel')?.click();
+    return true;
+  }
+
+  const bookEditEl = document.getElementById('book-edit-modal');
+  if (bookEditEl && !bookEditEl.hidden) {
+    bookEditEl.querySelector('#btn-book-edit-close')?.click();
+    return true;
+  }
+
+  if (settingsModalOpen) {
+    closeSettingsModal();
+    return true;
+  }
+
+  const wordPopEl = document.getElementById('word-popover');
+  if (wordPopEl && !wordPopEl.hidden) {
+    closeAllWordOverlays();
+    return true;
+  }
+
+  const tocEl = document.getElementById('toc-drawer');
+  if (tocEl && !tocEl.hidden) {
+    tocEl.querySelector('#btn-close-toc')?.click();
+    return true;
+  }
+
+  const aaEl = document.getElementById('reader-aa-popover');
+  if (aaEl && !aaEl.hidden) {
+    aaEl.querySelector('#btn-aa-close')?.click();
+    return true;
+  }
+
+  const volEl = document.getElementById('reader-volume-popover');
+  if (volEl && !volEl.hidden) {
+    volEl.hidden = true;
+    return true;
+  }
+
+  const selBarEl = document.getElementById('selection-bar');
+  if (selBarEl && !selBarEl.hidden) {
+    selBarEl.querySelector('[data-sel-action="close"]')?.click();
+    return true;
+  }
+
+  if (currentView === 'reader') {
+    if (document.body.classList.contains('is-focus')) {
+      getReaderContextActions()?.toggleFocus?.();
+      return true;
+    }
+    const readerActions = getReaderContextActions();
+    if (readerActions?.backToLibrary) {
+      readerActions.backToLibrary();
+    } else {
+      navigateTo('library');
+    }
+    return true;
+  }
+
+  if (currentView !== 'library') {
+    navigateTo('library');
+    return true;
+  }
+
+  return false;
+}
 
 /* =========================================================================
  * Theme & Font Lookup Helpers
@@ -724,6 +886,12 @@ export function applySettingsToDocument(settings = getSettings()) {
   if (metaTheme) {
     metaTheme.setAttribute('content', themeObj.themeColor);
   }
+
+  try {
+    window.FolioApp?.setSystemBars?.(Boolean(themeObj?.isDark), themeObj?.bg || '#FAF7F0');
+  } catch {
+    // Web / non-Android no-op
+  }
 }
 
 function clampNumber(val, min, max, fallback) {
@@ -874,16 +1042,22 @@ function showPwaUpdateToast(detail = {}) {
   if (!toast) return;
 
   const info = typeof detail === 'string' ? { version: detail } : (detail || {});
+  const isApk = info.type === 'apk';
   const suffix = info.buildNumber
     ? ` (сборка #${escapeHtml(info.buildNumber)})`
     : info.version
       ? ` (v${escapeHtml(info.version)})`
       : '';
 
+  const messageText = isApk
+    ? `Доступна новая версия Folio APK${suffix} · Скачать`
+    : `Доступно обновление Folio${suffix} · Нажмите, чтобы обновить`;
+  const btnText = isApk ? 'Скачать' : 'Обновить';
+
   toast.innerHTML = `
     <span class="update-toast__dot" aria-hidden="true"></span>
-    <span>Доступно обновление${suffix} · Нажмите, чтобы обновить</span>
-    <span class="update-toast__btn">Обновить</span>
+    <span>${messageText}</span>
+    <span class="update-toast__btn">${btnText}</span>
   `;
   toast.hidden = false;
   toast.setAttribute('role', 'button');
@@ -893,8 +1067,15 @@ function showPwaUpdateToast(detail = {}) {
   const triggerReload = () => {
     if (applying) return;
     applying = true;
+    triggerHaptic('tap');
+    if (isApk) {
+      Promise.resolve(applyAppUpdate(info)).finally(() => {
+        applying = false;
+      });
+      return;
+    }
     toast.hidden = true;
-    applyAppUpdate().catch(() => window.location.reload());
+    Promise.resolve(applyAppUpdate(info)).catch(() => window.location.reload());
   };
 
   toast.onclick = triggerReload;
@@ -1324,10 +1505,15 @@ function buildSettingsPaneBodyHTML(tab) {
   // Tab 4: 'advanced' (AI & Server)
   const online = isBackendOnline();
   const features = getBackendFeatures();
+  const nativeAndroid = isNativeAndroid();
+  const nativeInfo = nativeAndroid ? getNativeAppInfo() : null;
   const serverHasAiKey = Boolean(online && features?.ai);
   const showAiFields = (s.aiProvider && s.aiProvider !== 'none') || serverHasAiKey;
   const isGeminiSelected = s.aiProvider === 'gemini' || (s.aiProvider === 'none' && serverHasAiKey);
   const buildInfo = `Folio v${APP_VERSION}${BUILD_NUMBER > 0 ? ` · #${BUILD_NUMBER}` : ''}`;
+  const nativeVersionLabel = nativeInfo
+    ? `Android APK v${nativeInfo.versionName || APP_VERSION} · OTA #${nativeInfo.activeBuild || nativeInfo.bundledBuild || BUILD_NUMBER || 1}`
+    : `Android APK v${APP_VERSION}${BUILD_NUMBER > 0 ? ` · OTA #${BUILD_NUMBER}` : ''}`;
   const modelPlaceholder =
     s.aiProvider === 'openai'
       ? 'gpt-4o-mini'
@@ -1400,9 +1586,16 @@ function buildSettingsPaneBodyHTML(tab) {
         <div class="setting-hint" id="settings-server-hint">
           ${online
             ? `Подключён${features.tts ? ' · Edge TTS активен' : ''} · ${escapeHtml(buildInfo)}`
-            : `Автономный режим PWA (сервер не требуется) · ${escapeHtml(buildInfo)}`}
+            : `${nativeAndroid ? 'Автономный Android-режим (сервер не требуется)' : 'Автономный режим PWA (сервер не требуется)'} · ${escapeHtml(buildInfo)}`}
         </div>
       </div>
+
+      ${nativeAndroid ? `
+        <div class="native-update-strip">
+          <span class="native-update-strip__meta">${escapeHtml(nativeVersionLabel)}</span>
+          <button type="button" id="btn-check-native-update" class="btn btn--soft btn--sm">Проверить обновления</button>
+        </div>
+      ` : ''}
     </div>
   `;
 }
@@ -1727,6 +1920,25 @@ function bindSettingsPaneEvents(pane, modal) {
       testServerBtn.textContent = prevLabel;
     }
   });
+
+  const nativeUpdateBtn = pane.querySelector('#btn-check-native-update');
+  nativeUpdateBtn?.addEventListener('click', () => {
+    triggerHaptic('tap');
+    nativeUpdateBtn.disabled = true;
+    nativeUpdateBtn.textContent = 'Проверка...';
+    try {
+      triggerNativeUpdateCheck();
+    } catch {
+      nativeUpdateBtn.disabled = false;
+      nativeUpdateBtn.textContent = 'Проверить обновления';
+    }
+    window.setTimeout(() => {
+      if (nativeUpdateBtn.isConnected && nativeUpdateBtn.disabled) {
+        nativeUpdateBtn.disabled = false;
+        nativeUpdateBtn.textContent = 'Проверить обновления';
+      }
+    }, 8000);
+  });
 }
 
 function formatLexiLabStatusTitle(status) {
@@ -1893,7 +2105,33 @@ async function bootstrap() {
   if (initialized) return;
   initialized = true;
 
-  // 0. Check private local-only `#gemini=<KEY>` hash import & wipe URL hash immediately
+  // 0. Native Android shell setup (safe insets + system back handler)
+  window.__folioHandleBack = handleNativeBackNavigation;
+  if (isNativeAndroid()) {
+    document.documentElement.classList.add('is-native-android');
+    applyNativeInsets();
+    window.addEventListener('folio:insets-changed', (e) => applyNativeInsets(e.detail));
+    window.addEventListener('folio:incoming-book', (e) => {
+      handleIncomingAndroidBook(e.detail);
+    });
+    window.addEventListener('folio:native-update-status', (e) => {
+      const btn = document.getElementById('btn-check-native-update');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Проверить обновления';
+      }
+      const st = e.detail?.status;
+      if (st === 'up-to-date') {
+        showToast('Установлена последняя версия Folio', 'success');
+      } else if (st === 'offline') {
+        showToast('Нет подключения к сети для проверки обновлений', 'info');
+      } else if (st === 'error') {
+        showToast('Не удалось проверить обновления', 'error');
+      }
+    });
+  }
+
+  // 0b. Check private local-only `#gemini=<KEY>` hash import & wipe URL hash immediately
   const hashSetupToast = handlePrivateHashSetup();
 
   // 1. Apply theme, color-scheme & typography immediately to prevent FOUC & hide offline pill
@@ -1913,17 +2151,22 @@ async function bootstrap() {
   initThemedTooltips();
 
   document.getElementById('brand-home')?.addEventListener('click', () => {
+    triggerHaptic('tap');
     navigateTo('library');
   });
 
   document.querySelectorAll('.nav-tab[data-nav]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const nav = btn.dataset.nav;
-      if (nav) navigateTo(nav);
+      if (nav) {
+        triggerHaptic('tap');
+        navigateTo(nav);
+      }
     });
   });
 
   document.getElementById('btn-open-settings')?.addEventListener('click', () => {
+    triggerHaptic('tap');
     openSettingsModal();
   });
 
@@ -1990,6 +2233,18 @@ async function bootstrap() {
     refreshNavBadges(),
     navigateTo('library'),
   ]);
+
+  // 7b. Process any pending Android ACTION_VIEW / ACTION_SEND incoming book
+  if (isNativeAndroid()) {
+    try {
+      const pendingBook = window.FolioApp?.getPendingIncomingBook?.();
+      if (pendingBook) {
+        handleIncomingAndroidBook(pendingBook);
+      }
+    } catch {
+      // Ignore bridge error
+    }
+  }
 
   // 8. Detect optional Python backend & register auto-updating SW in background
   detectBackend().then((status) => updateServerStatusBadge(status));

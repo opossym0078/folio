@@ -1087,3 +1087,108 @@ body.is-reading .app-main {
     justify-content: space-between;
   }
 }
+
+/* --------------------------------------------------------------------------
+   Native Android APK Safe-Area Insets & Update Strip (`html.is-native-android`)
+   Zero impact on desktop web spacing!
+   -------------------------------------------------------------------------- */
+
+.native-update-strip {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.native-update-strip__meta {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+html.is-native-android {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+html.is-native-android .app-header,
+html.is-native-android .topbar {
+  padding-top: var(--safe-top, env(safe-area-inset-top, 0px));
+  height: calc(var(--header-h) + var(--safe-top, env(safe-area-inset-top, 0px)));
+}
+
+html.is-native-android .reader-topbar {
+  padding-top: var(--safe-top, env(safe-area-inset-top, 0px));
+}
+
+html.is-native-android .reader-stage {
+  padding-top: calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 16px);
+}
+
+html.is-native-android .reader-stage--paginated {
+  padding-top: var(--safe-top, env(safe-area-inset-top, 0px));
+  height: calc(100dvh - var(--reader-dock-h) - var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+  max-height: calc(100dvh - var(--reader-dock-h) - var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
+html.is-native-android body.is-focus .reader-stage--paginated {
+  height: 100dvh;
+  max-height: 100dvh;
+  padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
+}
+
+html.is-native-android .reader-toolbar,
+html.is-native-android .reader-bottombar {
+  padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
+  height: calc(var(--reader-dock-h) + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
+html.is-native-android .bookmate-ribbon {
+  top: var(--safe-top, env(safe-area-inset-top, 0px));
+}
+
+html.is-native-android .focus-progress-line {
+  bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
+}
+
+html.is-native-android .reader-aa-popover {
+  bottom: calc(var(--reader-dock-h) + 12px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
+html.is-native-android .toc-drawer {
+  padding-top: var(--safe-top, env(safe-area-inset-top, 0px));
+  padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
+}
+
+html.is-native-android .word-drawer__body {
+  padding-bottom: calc(24px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
+html.is-native-android .toast-container,
+html.is-native-android .update-toast {
+  bottom: calc(22px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
+@media (max-width: 640px) {
+  html.is-native-android .main-nav {
+    bottom: calc(10px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+  }
+
+  html.is-native-android .app-main {
+    padding-bottom: calc(76px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+  }
+
+  html.is-native-android .toast-container,
+  html.is-native-android .update-toast {
+    bottom: calc(80px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
+  }
+
+  html.is-native-android .word-popover.word-popover--expanded:not(.word-popover--centered) {
+    bottom: calc(var(--reader-dock-h, 58px) + 8px + var(--safe-bottom, env(safe-area-inset-bottom, 0px))) !important;
+  }
+}

@@ -1,0 +1,58 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+def vc = (System.getenv('VC') ?: '1') as Integer
+
+android {
+    namespace 'io.github.opossym0078.folio'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'io.github.opossym0078.folio'
+        minSdk 27
+        targetSdk 34
+        versionCode vc
+        versionName "1.0.${vc}"
+    }
+
+    androidResources {
+        noCompress += ['json', 'mp3', 'woff2']
+    }
+
+    signingConfigs {
+        release {
+            def ksPath = System.getenv('KS')
+            if (ksPath) {
+                storeFile file(ksPath)
+                storePassword System.getenv('KS_PASS')
+                keyAlias System.getenv('K_ALIAS')
+                keyPassword System.getenv('K_PASS')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (System.getenv('KS')) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}

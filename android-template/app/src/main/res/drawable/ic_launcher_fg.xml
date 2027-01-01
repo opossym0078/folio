@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle ground shadow under open book -->
+    <path
+        android:fillColor="#18241E18"
+        android:pathData="M29,77 C29,74.8 40.2,73 54,73 C67.8,73 79,74.8 79,77 C79,79.2 67.8,81 54,81 C40.2,81 29,79.2 29,77 Z" />
+
+    <!-- Terracotta open book cover -->
+    <path
+        android:fillColor="#B85C38"
+        android:pathData="M27,40 C27,37.6 29.1,35.9 31.5,36.2 C40.3,37.4 48.5,40.3 54,45.4 C59.5,40.3 67.7,37.4 76.5,36.2 C78.9,35.9 81,37.6 81,40 L81,72.1 C81,74.2 79.3,75.7 77.2,76.1 C68.3,77.1 59.8,79.2 54,82.8 C48.2,79.2 39.7,77.1 30.8,76.1 C28.7,75.7 27,74.2 27,72.1 Z" />
+
+    <!-- Left cream page -->
+    <path
+        android:fillColor="#FFFDF8"
+        android:pathData="M30.4,39.7 C39,40.5 46.8,43.1 52.6,48.2 L52.6,78 C46.8,74.6 39,72.7 30.4,71.8 Z" />
+
+    <!-- Right warm cream page -->
+    <path
+        android:fillColor="#FAF4E8"
+        android:pathData="M77.6,39.7 C69,40.5 61.2,43.1 55.4,48.2 L55.4,78 C61.2,74.6 69,72.7 77.6,71.8 Z" />
+
+    <!-- Center spine shadow -->
+    <path
+        android:fillColor="#388C3F23"
+        android:pathData="M52.6,47.2 L55.4,47.2 L55.4,78.4 L52.6,78.4 Z" />
+
+    <!-- Left page literary lines -->
+    <path
+        android:strokeColor="#CFC2AE"
+        android:strokeWidth="1.35"
+        android:strokeLineCap="round"
+        android:pathData="M34.6,47.8 L48.2,50.5 M34.6,53.3 L48.5,56.0 M34.6,58.8 L48.5,61.5 M34.6,64.3 L45.1,66.3" />
+
+    <!-- Right page literary lines -->
+    <path
+        android:strokeColor="#D5C8B5"
+        android:strokeWidth="1.35"
+        android:strokeLineCap="round"
+        android:pathData="M73.4,47.8 L59.8,50.5 M73.4,53.3 L59.5,56.0 M73.4,58.8 L59.5,61.5 M73.4,64.3 L62.9,66.3" />
+
+    <!-- Rising sage literary leaf -->
+    <path
+        android:fillColor="#558865"
+        android:pathData="M54,45.4 C53.7,34.8 60.2,27.6 68.7,26.2 C68.4,34.8 62.6,42.3 54,45.4 Z" />
+
+    <!-- Delicate leaf vein -->
+    <path
+        android:strokeColor="#BFFAF7F0"
+        android:strokeWidth="0.95"
+        android:strokeLineCap="round"
+        android:pathData="M54,45.4 C58.1,38.6 62.6,33.1 67,28.3" />
+
+    <!-- Bookmark ribbon tucked on right page -->
+    <path
+        android:fillColor="#B85C38"
+        android:pathData="M65.6,40.7 L70.7,40 L70.7,53.3 L68.15,50.9 L65.6,53.3 Z" />
+</vector>

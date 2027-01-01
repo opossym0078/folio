@@ -90,6 +90,59 @@ const backendState = {
 
 let swRegistered = false;
 let applyingUpdate = false;
+let manualWebUpdateCheck = null;
+
+/**
+ * Whether Folio is running inside the native Kotlin Android APK WebView wrapper.
+ */
+export function isNativeAndroid() {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      Boolean(
+        window.FolioApp &&
+          typeof window.FolioApp.isNative === 'function' &&
+          window.FolioApp.isNative()
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Safely read and parse native Android app/OTA metadata from `window.FolioApp.getAppInfo()`.
+ */
+export function getNativeAppInfo() {
+  if (!isNativeAndroid()) return null;
+  try {
+    if (typeof window.FolioApp.getAppInfo !== 'function') return null;
+    const raw = window.FolioApp.getAppInfo();
+    if (!raw) return null;
+    return typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Trigger a manual update check (native OTA/APK check on Android, or web manifest check in browser).
+ */
+export async function triggerNativeUpdateCheck() {
+  if (isNativeAndroid()) {
+    try {
+      window.FolioApp?.checkUpdate?.();
+    } catch {
+      // Ignore bridge errors.
+    }
+    return true;
+  }
+  if (typeof manualWebUpdateCheck === 'function') {
+    await manualWebUpdateCheck();
+    return true;
+  }
+  return false;
+}
 
 /**
  * Load persisted user settings merged with defaults.
@@ -200,6 +253,7 @@ async function probeHealthEndpoint(baseUrl) {
         tts: Boolean(data.features?.tts),
         parse: Boolean(data.features?.parse),
         lookup: Boolean(data.features?.lookup),
+        ai: Boolean(data.features?.ai),
       },
     };
   } catch {
@@ -238,6 +292,19 @@ function dispatchBackendStatus() {
 export async function detectBackend(overrideServerUrl = '') {
   try {
     const settings = getSettings();
+
+    // In native Android APK without an explicit server URL, stay standalone immediately
+    // (skip probing appassets.androidplatform.net and 127.0.0.1:8765).
+    if (isNativeAndroid() && !overrideServerUrl && !settings.serverUrl) {
+      backendState.online = false;
+      backendState.apiBase = '';
+      backendState.version = null;
+      backendState.features = { tts: false, parse: false, lookup: false, ai: false };
+      backendState.checked = true;
+      backendState.mode = 'standalone';
+      return dispatchBackendStatus();
+    }
+
     const candidates = [];
     const seen = new Set();
 
@@ -303,8 +370,78 @@ export async function detectBackend(overrideServerUrl = '') {
  * a clickable reload toast. Gracefully skips on `file://` or unsupported browsers.
  */
 export async function registerAppServiceWorker() {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+
+  // Native Android APK: differential OTA is managed natively; never register ./sw.js.
+  if (isNativeAndroid()) {
+    if (swRegistered) return null;
+    swRegistered = true;
+
+    try {
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker
+          .getRegistrations?.()
+          .then((regs) => {
+            regs.forEach((reg) => reg.unregister().catch(() => {}));
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Ignore legacy SW cleanup errors.
+    }
+
+    const dispatchNativeUpdate = (raw) => {
+      if (applyingUpdate || !raw) return;
+      let detail = raw;
+      if (typeof detail === 'string') {
+        const trimmed = detail.trim();
+        if (!trimmed) return;
+        try {
+          detail = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+      }
+      if (!detail || typeof detail !== 'object') return;
+      window.dispatchEvent(
+        new CustomEvent('folio:update-ready', {
+          detail: {
+            type: detail.type || 'ota',
+            version: detail.version || APP_VERSION,
+            buildNumber:
+              typeof detail.buildNumber === 'number' && Number.isFinite(detail.buildNumber)
+                ? detail.buildNumber
+                : null,
+            url: typeof detail.url === 'string' ? detail.url : '',
+            nativeVersion:
+              typeof detail.nativeVersion === 'number' && Number.isFinite(detail.nativeVersion)
+                ? detail.nativeVersion
+                : null,
+          },
+        })
+      );
+    };
+
+    window.addEventListener('folio:native-update-ready', (event) => {
+      dispatchNativeUpdate(event?.detail);
+    });
+
+    // Check pending update immediately on boot to handle startup race.
+    try {
+      const pending = window.FolioApp?.getPendingUpdate?.();
+      if (pending) {
+        dispatchNativeUpdate(pending);
+      }
+    } catch {
+      // Ignore bridge errors.
+    }
+
+    return null;
+  }
+
   if (
-    typeof window === 'undefined' ||
     typeof navigator === 'undefined' ||
     !('serviceWorker' in navigator) ||
     window.location.protocol === 'file:'
@@ -379,7 +516,7 @@ export async function registerAppServiceWorker() {
         typeof data.buildNumber === 'number' && Number.isFinite(data.buildNumber)
           ? data.buildNumber
           : null;
-      const remoteHash = typeof data.bundleHash === 'string' ? data.bundleHash.trim() : '';
+      const remoteHash = String(data.contentHash || data.bundleHash || '').trim();
 
       const hasNewerBuild = BUILD_NUMBER > 0 && remoteBuild !== null && remoteBuild > BUILD_NUMBER;
       const hasNewerHash =
@@ -430,6 +567,10 @@ export async function registerAppServiceWorker() {
       updateViaCache: 'none',
     });
     activeRegistration = registration;
+    manualWebUpdateCheck = () => {
+      registration.update().catch(() => {});
+      return checkVersionManifest(registration);
+    };
 
     const watchWorker = (worker) => {
       if (!worker) return;
@@ -491,8 +632,23 @@ export async function registerAppServiceWorker() {
  * Clear cached `folio-shell-*` assets, activate any waiting Service Worker
  * (waiting up to 600ms for `controllerchange`), and reload cleanly onto the new build.
  */
-export async function applyAppUpdate() {
+export async function applyAppUpdate(detail = null) {
   applyingUpdate = true;
+
+  if (isNativeAndroid()) {
+    try {
+      if (detail?.type === 'apk' && detail?.url) {
+        window.FolioApp?.openExternalUrl?.(detail.url);
+        applyingUpdate = false;
+        return;
+      }
+      window.FolioApp?.applyUpdate?.();
+      return;
+    } catch {
+      applyingUpdate = false;
+      return;
+    }
+  }
 
   const clearShellCaches = async () => {
     try {

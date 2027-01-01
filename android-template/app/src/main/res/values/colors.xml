@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper_bg">#FAF7F0</color>
+    <color name="paper_bg_dark">#111317</color>
+    <color name="terracotta_accent">#B85C38</color>
+    <color name="terracotta_accent_dark">#DE8D63</color>
+    <color name="sage_leaf">#558865</color>
+</resources>

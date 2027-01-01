@@ -1,13 +1,18 @@
-name: Deploy Folio to GitHub Pages
+name: Deploy Folio to GitHub Pages & Android APK
 
 on:
   push:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      build_apk:
+        description: "Build and publish Folio.apk to GitHub Releases"
+        type: boolean
+        default: true
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -15,12 +20,19 @@ concurrency:
   group: "pages"
   cancel-in-progress: false
 
+env:
+  NATIVE_VERSION: "1"
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      should_build_apk: ${{ steps.apk_gate.outputs.should_build_apk }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -52,12 +64,13 @@ jobs:
             --src web \
             --out _site \
             --build-number "${{ github.run_number }}" \
+            --native-version "${{ env.NATIVE_VERSION }}" \
             --commit "${{ github.sha }}"
 
-      - name: Verify deployment manifests
+      - name: Verify deployment manifests and bundleHash integrity
         run: |
           python3 - <<'PY'
-          import json
+          import hashlib, json
           from pathlib import Path
 
           site = Path("_site")
@@ -66,11 +79,51 @@ jobs:
 
           assert version["buildNumber"] == ota["buildNumber"], "buildNumber mismatch"
           assert version["bundleHash"] == ota["bundleHash"], "bundleHash mismatch"
+          assert version["contentHash"] == ota["contentHash"], "contentHash mismatch"
           assert "index.html" in ota["files"], "index.html missing from ota-manifest.json"
           assert ota["fileCount"] == len(ota["files"]) and ota["fileCount"] > 0
           assert (site / ".nojekyll").is_file(), ".nojekyll missing"
-          print(f"Verified version {version['version']} ({ota['fileCount']} files, hash {version['shortHash']})")
+
+          # Verify cryptographic bundleHash matches exact deployed files in ota-manifest.json
+          lines = "\n".join(f"{rel}:{ota['files'][rel]['sha256']}" for rel in sorted(ota["files"])) + "\n"
+          recomputed = hashlib.sha256(lines.encode("utf-8")).hexdigest()
+          assert recomputed == ota["bundleHash"], f"bundleHash integrity mismatch: {recomputed} != {ota['bundleHash']}"
+          print(f"Verified version {version['version']} ({ota['fileCount']} files, bundleHash {version['shortHash']})")
           PY
+
+      - name: Determine whether to build Android APK
+        id: apk_gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHOULD_BUILD="false"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.build_apk }}" = "true" ]; then
+              SHOULD_BUILD="true"
+            fi
+          else
+            if ! gh release view --repo "${{ github.repository }}" >/dev/null 2>&1; then
+              echo "No existing GitHub Release found -> building initial Folio.apk"
+              SHOULD_BUILD="true"
+            elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              CHANGED="$(git diff --name-only HEAD~1 HEAD)"
+              echo "Changed files:"
+              echo "$CHANGED"
+              if echo "$CHANGED" | grep -Eq '^(android-template/|\.github/workflows/deploy\.yml|scripts/build_deploy\.py)'; then
+                SHOULD_BUILD="true"
+              fi
+            fi
+          fi
+          echo "should_build_apk=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
+          echo "Decision: should_build_apk=${SHOULD_BUILD}"
+
+      - name: Upload static site artifact for Android APK
+        if: steps.apk_gate.outputs.should_build_apk == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: folio-site
+          path: _site
+          retention-days: 1
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
@@ -90,3 +143,84 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  build-android:
+    needs: build
+    if: needs.build.outputs.should_build_apk == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Download exact _site bundle from build job
+        uses: actions/download-artifact@v4
+        with:
+          name: folio-site
+          path: _site
+
+      - name: Assemble Kotlin Android project with bundled web assets
+        run: |
+          rm -rf android
+          cp -r android-template android
+          mkdir -p android/app/src/main/assets/www
+          cp -r _site/* android/app/src/main/assets/www/
+          python3 scripts/build_deploy.py \
+            --only-ota-config \
+            --write-ota-config android/app/src/main/java/io/github/opossym0078/folio/OtaConfig.kt \
+            --build-number "${{ github.run_number }}" \
+            --native-version "${{ env.NATIVE_VERSION }}" \
+            --repo "${{ github.repository }}"
+
+      - name: Decode keystore and build signed release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASS }}
+          K_ALIAS: ${{ secrets.KEY_ALIAS }}
+          K_PASS: ${{ secrets.KEY_PASS }}
+          VC: ${{ github.run_number }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > /tmp/folio.p12
+          keytool -list -keystore /tmp/folio.p12 -storepass "$KS_PASS" -alias "$K_ALIAS" >/dev/null
+          KS=/tmp/folio.p12 gradle -p android assembleRelease --no-daemon
+          cp android/app/build/outputs/apk/release/app-release.apk Folio.apk
+          rm -f /tmp/folio.p12
+          ls -lh Folio.apk
+
+      - name: Upload Folio.apk workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Folio-apk
+          path: Folio.apk
+          retention-days: 30
+
+      - name: Publish Folio.apk to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ github.run_number }}"
+          NOTES="Folio Android APK v1.0.${{ github.run_number }} (build #${{ github.run_number }}, nativeVersion ${{ env.NATIVE_VERSION }}). Includes bundled offline quick dictionary and differential OTA auto-updates."
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" Folio.apk --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" Folio.apk \
+              --repo "${{ github.repository }}" \
+              --title "Folio v1.0.${{ github.run_number }}" \
+              --notes "$NOTES" \
+              --latest
+          fi

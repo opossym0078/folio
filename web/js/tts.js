@@ -173,13 +173,41 @@ export function preloadVoices() {
   };
 }
 
+function isNativeAndroidTtsReady() {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.FolioApp?.speak === 'function' &&
+      Boolean(window.FolioApp?.isTtsReady?.())
+    );
+  } catch {
+    return false;
+  }
+}
+
+function tryNativeAndroidSpeak(text, accent, rate, volume) {
+  if (!isNativeAndroidTtsReady()) return false;
+  try {
+    return Boolean(window.FolioApp.speak(text, accent, rate, volume));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Return metadata about the currently active click voice for the given accent
- * (respecting settings.voiceQuality: 'instant' vs 'natural').
+ * (respecting native Android TTS and settings.voiceQuality: 'instant' vs 'natural').
  */
 export function getActiveVoiceInfo(accent) {
   const settings = getSettings() || {};
   const resolvedAccent = (accent || settings.accent || 'us') === 'uk' ? 'uk' : 'us';
+  if (isNativeAndroidTtsReady()) {
+    return {
+      name: resolvedAccent === 'uk' ? 'Android TTS (UK)' : 'Android TTS (US)',
+      lang: resolvedAccent === 'uk' ? 'en-GB' : 'en-US',
+      localService: true,
+    };
+  }
   const voice = selectVoice(resolvedAccent, true);
   if (!voice) {
     return {
@@ -413,14 +441,21 @@ export function stopSpeech() {
     currentAudio = null;
   }
 
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  if (typeof window !== 'undefined') {
     try {
-      const ss = window.speechSynthesis;
-      if (ss.speaking || ss.pending) {
-        ss.cancel();
-      }
+      window.FolioApp?.stopSpeak?.();
     } catch {
-      // Ignore
+      // Ignore native bridge errors
+    }
+    if ('speechSynthesis' in window) {
+      try {
+        const ss = window.speechSynthesis;
+        if (ss.speaking || ss.pending) {
+          ss.cancel();
+        }
+      } catch {
+        // Ignore
+      }
     }
   }
 }
@@ -448,8 +483,16 @@ export function speakWord(word, { audioUrl = null, accent, rate, volume, preferN
   const resolvedRate = clamp(rate ?? settings.speechRate, 0.6, 1.4, 0.95);
   const resolvedVolume = clamp(volume ?? settings.speechVolume, 0, 1, 1.0);
   const backendTtsReady = Boolean(isBackendOnline() && getBackendFeatures()?.tts);
+  const preferBackendNatural = (settings.voiceQuality || 'instant') === 'natural' && backendTtsReady;
 
-  // Branch A: Explicit US/UK button inside expanded card -> prefer native MP3 -> /api/tts -> natural voice
+  // Native Android TTS fast path (synchronous, 0ms offline OS engine unless user picked 'natural' + backend online)
+  if (!preferNativeAudio && !preferBackendNatural && isNativeAndroidTtsReady()) {
+    if (tryNativeAndroidSpeak(clean, resolvedAccent, resolvedRate, resolvedVolume)) {
+      return Promise.resolve({ ok: true, source: 'android-tts' });
+    }
+  }
+
+  // Branch A: Explicit US/UK button inside expanded card -> prefer native MP3 -> /api/tts -> Android/natural voice
   if (preferNativeAudio) {
     return (async () => {
       try {
@@ -463,6 +506,9 @@ export function speakWord(word, { audioUrl = null, accent, rate, volume, preferN
           if (ok || token !== playbackToken) return ok;
         }
         if (token !== playbackToken) return false;
+        if (tryNativeAndroidSpeak(clean, resolvedAccent, resolvedRate, resolvedVolume)) {
+          return { ok: true, source: 'android-tts' };
+        }
         return await speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, resolvedVolume, token, false);
       } catch {
         return false;
@@ -516,18 +562,29 @@ export function speakSentence(text, { accent, rate, volume } = {}) {
   const resolvedRate = clamp(rate ?? settings.speechRate, 0.6, 1.4, 0.95);
   const resolvedVolume = clamp(volume ?? settings.speechVolume, 0, 1, 1.0);
   const clipped = clean.slice(0, 800);
+  const backendTtsReady = Boolean(isBackendOnline() && getBackendFeatures()?.tts);
+  const preferBackendNatural = (settings.voiceQuality || 'instant') === 'natural' && backendTtsReady;
+
+  if (!preferBackendNatural && isNativeAndroidTtsReady()) {
+    if (tryNativeAndroidSpeak(clipped, resolvedAccent, resolvedRate, resolvedVolume)) {
+      return Promise.resolve({ ok: true, source: 'android-tts' });
+    }
+  }
 
   const cachedBlobUrl = getCachedBlobUrl(ttsCacheKey(clipped, resolvedAccent, resolvedRate));
   if (cachedBlobUrl) {
     return playAudioElement(cachedBlobUrl, 1.0, resolvedVolume, token).catch(() => false);
   }
 
-  if (isBackendOnline() && getBackendFeatures()?.tts) {
+  if (backendTtsReady) {
     return (async () => {
       try {
         const ok = await fetchBackendTtsAudio(clipped, resolvedAccent, resolvedRate, resolvedVolume, token, 8000);
         if (ok || token !== playbackToken) return ok;
         if (token !== playbackToken) return false;
+        if (tryNativeAndroidSpeak(clipped, resolvedAccent, resolvedRate, resolvedVolume)) {
+          return { ok: true, source: 'android-tts' };
+        }
         return await speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, resolvedVolume, token, false);
       } catch {
         return false;
@@ -539,10 +596,18 @@ export function speakSentence(text, { accent, rate, volume } = {}) {
 }
 
 /**
+ * Alias for speakSentence(text, opts).
+ */
+export function speakText(text, opts = {}) {
+  return speakSentence(text, opts);
+}
+
+/**
  * Check whether speech playback is supported in this environment.
  */
 export function isSpeechSupported() {
   if (typeof window === 'undefined') return false;
+  if (isNativeAndroidTtsReady()) return true;
   const hasWebSpeech =
     'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance !== 'undefined';
   const hasBackendTts = Boolean(isBackendOnline() && getBackendFeatures()?.tts && typeof Audio !== 'undefined');
