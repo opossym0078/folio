@@ -156,11 +156,11 @@ export function showConfirmDialog({
     const onKey = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         close(false);
       } else if (e.key === 'Enter' && document.activeElement?.id !== 'btn-confirm-cancel') {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         close(true);
       }
     };
@@ -248,7 +248,7 @@ function initContextMenu() {
     (e) => {
       if (e.key === 'Escape' && contextMenuOpen) {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         closeContextMenu();
       }
     },

@@ -607,7 +607,7 @@ export async function openBookEditModal(bookId) {
   const onKey = (e) => {
     if (e.key === 'Escape') {
       e.preventDefault();
-      e.stopPropagation();
+      e.stopImmediatePropagation();
       closeModal();
     }
   };
