@@ -822,6 +822,17 @@ html,
 }
 
 /* Shared GPU-Composited Motion Keyframes (transform / opacity only) */
+@keyframes folioSoftTabIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @keyframes folioTabFade {
   from {
     opacity: 0;

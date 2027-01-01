@@ -43,6 +43,7 @@ let dockPeekTimer = null;
 let lastVpSize = { w: 0, h: 0 };
 let readingMode = 'scroll';
 let savedWordSet = new Set();
+let savedPhrases = [];
 let tocOpen = false;
 let tocTab = 'toc';
 let aaPopoverOpen = false;
@@ -102,6 +103,7 @@ export async function openBookInReader(bookId, cbs = {}) {
     readingMode,
   };
   savedWordSet = await getSavedWordSet();
+  savedPhrases = extractSavedPhrases(savedWordSet);
 
   const maxChapter = Math.max(0, (book.chapters?.length || 1) - 1);
   chapterIndex = Math.max(0, Math.min(book.progress?.chapterIndex || 0, maxChapter));
@@ -1110,20 +1112,111 @@ function isWordSaved(token, savedSet) {
   return false;
 }
 
-function tokenizeParagraphToHTML(text, paraIndex, savedSet) {
-  let out = '';
-  let lastIdx = 0;
+function extractSavedPhrases(savedSet) {
+  if (!savedSet || savedSet.size === 0) return [];
+  const seen = new Set();
+  const phrases = [];
+
+  for (const entry of savedSet) {
+    if (typeof entry !== 'string' || !/\s/.test(entry)) continue;
+    const rawTokens = entry.match(WORD_TOKEN_RE);
+    if (!rawTokens || rawTokens.length < 2) continue;
+    const normTokens = rawTokens.map((t) => normalizeWord(t)).filter(Boolean);
+    if (normTokens.length < 2) continue;
+    const key = normTokens.join(' ');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    phrases.push({ key, tokens: normTokens });
+  }
+
+  phrases.sort((a, b) => b.tokens.length - a.tokens.length);
+  return phrases;
+}
+
+function tokenizeParagraphToHTML(text, paraIndex, savedSet, phrasesList = null) {
+  const tokens = [];
   WORD_TOKEN_RE.lastIndex = 0;
 
   let match;
   while ((match = WORD_TOKEN_RE.exec(text)) !== null) {
-    if (match.index > lastIdx) {
-      out += escapeHtml(text.slice(lastIdx, match.index));
-    }
     const word = match[0];
-    const saved = isWordSaved(word, savedSet);
-    out += `<span class="w${saved ? ' w--saved' : ''}" data-word="${escapeAttr(word)}" data-p="${paraIndex}">${escapeHtml(word)}</span>`;
-    lastIdx = match.index + word.length;
+    tokens.push({
+      start: match.index,
+      end: match.index + word.length,
+      word,
+      norm: normalizeWord(word),
+    });
+  }
+
+  if (tokens.length === 0) {
+    return escapeHtml(text);
+  }
+
+  const phrases = Array.isArray(phrasesList)
+    ? phrasesList
+    : savedSet === savedWordSet
+      ? savedPhrases
+      : extractSavedPhrases(savedSet);
+
+  const phraseRanges = new Map();
+  if (phrases.length > 0 && tokens.length >= 2) {
+    for (let i = 0; i < tokens.length; i += 1) {
+      for (let p = 0; p < phrases.length; p += 1) {
+        const pTokens = phrases[p].tokens;
+        const pLen = pTokens.length;
+        if (i + pLen > tokens.length) continue;
+        if (tokens[i].norm !== pTokens[0]) continue;
+
+        let matched = true;
+        for (let k = 1; k < pLen; k += 1) {
+          if (tokens[i + k].norm !== pTokens[k]) {
+            matched = false;
+            break;
+          }
+          const gap = text.slice(tokens[i + k - 1].end, tokens[i + k].start);
+          if (/[.?!…\n\r]/.test(gap)) {
+            matched = false;
+            break;
+          }
+        }
+
+        if (matched) {
+          phraseRanges.set(i, { endIdx: i + pLen - 1, phrase: phrases[p].key });
+          i += pLen - 1;
+          break;
+        }
+      }
+    }
+  }
+
+  let out = '';
+  let lastIdx = 0;
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok.start > lastIdx) {
+      out += escapeHtml(text.slice(lastIdx, tok.start));
+    }
+
+    const range = phraseRanges.get(i);
+    if (range) {
+      out += `<span class="saved-phrase" data-phrase="${escapeAttr(range.phrase)}">`;
+      for (let j = i; j <= range.endIdx; j += 1) {
+        if (j > i) {
+          out += escapeHtml(text.slice(tokens[j - 1].end, tokens[j].start));
+        }
+        const pt = tokens[j];
+        const saved = isWordSaved(pt.word, savedSet);
+        out += `<span class="w${saved ? ' w--saved' : ''}" data-word="${escapeAttr(pt.word)}" data-p="${paraIndex}">${escapeHtml(pt.word)}</span>`;
+      }
+      out += '</span>';
+      lastIdx = tokens[range.endIdx].end;
+      i = range.endIdx;
+    } else {
+      const saved = isWordSaved(tok.word, savedSet);
+      out += `<span class="w${saved ? ' w--saved' : ''}" data-word="${escapeAttr(tok.word)}" data-p="${paraIndex}">${escapeHtml(tok.word)}</span>`;
+      lastIdx = tok.end;
+    }
   }
 
   if (lastIdx < text.length) {
@@ -2138,11 +2231,50 @@ function handleSettingsChanged(e) {
 
 async function handleVocabChanged() {
   if (!active) return;
+  const hadPhrasesInDom = Boolean(document.querySelector('#reader-body .saved-phrase'));
   savedWordSet = await getSavedWordSet();
+  savedPhrases = extractSavedPhrases(savedWordSet);
+
   const spans = document.querySelectorAll('#reader-body .w');
   spans.forEach((span) => {
     const w = span.dataset.word || span.textContent || '';
     span.classList.toggle('w--saved', isWordSaved(w, savedWordSet));
+  });
+
+  if (!hadPhrasesInDom && savedPhrases.length === 0) {
+    return;
+  }
+
+  const chapter = getCurrentChapter();
+  const paragraphs = Array.isArray(chapter?.paragraphs) ? chapter.paragraphs : [];
+  const wraps = document.querySelectorAll('#reader-body .reader-para-wrap[data-para-index]');
+
+  wraps.forEach((wrap) => {
+    const pIdx = Number(wrap.dataset.paraIndex);
+    const rawText = String(paragraphs[pIdx]?.text || '').trim();
+    if (!rawText) return;
+    const paraEl = wrap.querySelector('.reader-para, .reader-quote, .reader-heading');
+    if (!paraEl) return;
+
+    const hadParaPhrase = Boolean(paraEl.querySelector('.saved-phrase'));
+    const nextHTML = tokenizeParagraphToHTML(rawText, pIdx, savedWordSet, savedPhrases);
+    const willHaveParaPhrase = nextHTML.includes('class="saved-phrase"');
+    if (!hadParaPhrase && !willHaveParaPhrase) return;
+    if (paraEl.innerHTML === nextHTML) return;
+
+    let activeWordIndex = -1;
+    const activeWordEl = paraEl.querySelector('.w--active');
+    if (activeWordEl) {
+      const allParaWords = Array.from(paraEl.querySelectorAll('.w'));
+      activeWordIndex = allParaWords.indexOf(activeWordEl);
+    }
+
+    paraEl.innerHTML = nextHTML;
+
+    if (activeWordIndex >= 0) {
+      const restored = paraEl.querySelectorAll('.w')[activeWordIndex];
+      restored?.classList.add('w--active');
+    }
   });
 }
 

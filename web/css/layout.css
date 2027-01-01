@@ -81,7 +81,7 @@
   font-size: 13.5px;
   font-weight: 500;
   color: var(--ink-muted);
-  transition: color 150ms ease, background-color 160ms ease, box-shadow 160ms ease, transform 120ms ease;
+  transition: color 220ms ease, background-color 240ms ease, box-shadow 240ms ease, transform 160ms ease;
 }
 
 .nav-tab:hover {
@@ -190,12 +190,12 @@ body.is-reading .app-main {
 }
 
 .app-view:not([hidden]) {
-  animation: folioTabFade 210ms var(--ease-out-expo);
+  animation: folioSoftTabIn 300ms var(--ease-spring-soft);
 }
 
 /* Opacity-only fade for reader so fixed bottom dock never gets a transform containing block */
 #view-reader:not([hidden]) {
-  animation: folioBackdropIn 180ms ease;
+  animation: folioBackdropIn 260ms ease;
 }
 
 /* --------------------------------------------------------------------------

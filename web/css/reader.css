@@ -886,14 +886,41 @@ html[data-align="justify"] .reader-para {
   box-shadow: 0 0 0 1.5px var(--accent-soft);
 }
 
-/* Saved word clean soft highlight — controlled by .reader-show-saved (no underline) */
+/* Saved word & saved multi-word phrase delicate highlight — controlled by .reader-show-saved (no underline) */
 .reader-show-saved .w--saved {
   text-decoration: none;
   border-bottom: none;
-  background: var(--amber-soft);
+  border-radius: 4px;
+  background: rgba(181, 122, 34, 0.085);
+}
+
+[data-theme="dusk"] .reader-show-saved .w--saved,
+[data-theme="night"] .reader-show-saved .w--saved {
+  background: rgba(217, 166, 91, 0.12);
 }
 
 .reader-show-saved .w--saved:hover {
+  background: var(--accent-wash);
+}
+
+.reader-show-saved .saved-phrase {
+  background: rgba(181, 122, 34, 0.085);
+  border-radius: 4px;
+  padding: 1px 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+[data-theme="dusk"] .reader-show-saved .saved-phrase,
+[data-theme="night"] .reader-show-saved .saved-phrase {
+  background: rgba(217, 166, 91, 0.12);
+}
+
+.reader-show-saved .saved-phrase .w--saved {
+  background: transparent;
+}
+
+.reader-show-saved .saved-phrase .w:hover {
   background: var(--accent-wash);
 }
 

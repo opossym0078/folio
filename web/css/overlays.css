@@ -417,7 +417,7 @@
 }
 
 .word-popover__exp-body > * {
-  animation: folioTabFade 200ms var(--ease-out-expo);
+  animation: folioSoftTabIn 260ms var(--ease-spring-soft);
   overflow-anchor: none;
 }
 
@@ -700,7 +700,7 @@
   font-weight: 500;
   color: var(--ink-muted);
   white-space: nowrap;
-  transition: color var(--dur-fast) ease;
+  transition: color 200ms ease, border-color 200ms ease, background-color 200ms ease;
 }
 
 .drawer-tab:hover {
@@ -1154,7 +1154,7 @@
 .tense-list-compact {
   display: flex;
   flex-direction: column;
-  animation: folioTabFade 200ms var(--ease-out-expo);
+  animation: folioSoftTabIn 260ms var(--ease-spring-soft);
   overflow-anchor: none;
 }
 
@@ -2288,7 +2288,7 @@ details.secondary-verb-details[open] > summary::after {
   color: var(--ink-secondary);
   text-align: left;
   white-space: nowrap;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms ease, box-shadow 150ms ease;
+  transition: background-color 220ms ease, color 220ms ease, box-shadow 220ms ease, border-color 220ms ease, transform 140ms ease;
 }
 
 .settings-nav__item:hover {
@@ -2339,7 +2339,7 @@ details.secondary-verb-details[open] > summary::after {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  animation: folioTabFade 200ms var(--ease-out-expo);
+  animation: folioSoftTabIn 280ms var(--ease-spring-soft);
 }
 
 .settings-pane__header {
