@@ -44,6 +44,12 @@ export const COVER_COLORS = [
   '#8B3A3A',
 ];
 
+export const PAPER_TEXTURES = [
+  { id: 'none', name: 'Нет' },
+  { id: 'paper', name: 'Бумага' },
+  { id: 'parchment', name: 'Пергамент' },
+];
+
 export const DEFAULT_SETTINGS = Object.freeze({
   theme: 'paper',
   fontFamily: 'serif',
@@ -51,6 +57,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   lineHeight: 1.75,
   contentWidth: 700,
   textAlign: 'left',
+  paperTexture: 'parchment',
   readingMode: 'scroll',
   highlightSavedWords: true,
   autoSpeak: true,

@@ -28,6 +28,7 @@ const APP_SHELL_ASSETS = [
   './js/tts.js',
   './js/library-view.js',
   './js/reader-view.js',
+  './js/page-curl.js',
   './js/word-ui.js',
   './js/vocab-view.js',
   './data/quick-dict.json',

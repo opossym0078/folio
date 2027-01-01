@@ -12,6 +12,7 @@ import {
   DEFAULT_SETTINGS,
   THEMES,
   FONTS,
+  PAPER_TEXTURES,
   getSettings,
   saveSettings,
   detectBackend,
@@ -699,6 +700,9 @@ export function applySettingsToDocument(settings = getSettings()) {
   const lineHeight = clampNumber(settings.lineHeight, 1.35, 2.25, DEFAULT_SETTINGS.lineHeight);
   const contentWidth = clampNumber(settings.contentWidth, 520, 960, DEFAULT_SETTINGS.contentWidth);
   const textAlign = settings.textAlign === 'justify' ? 'justify' : 'left';
+  const paperTexture = PAPER_TEXTURES.some((t) => t.id === settings.paperTexture)
+    ? settings.paperTexture
+    : (DEFAULT_SETTINGS.paperTexture || 'parchment');
 
   const themeChanged = Boolean(prevTheme && prevTheme !== themeObj.id);
   if (themeChanged) {
@@ -709,6 +713,7 @@ export function applySettingsToDocument(settings = getSettings()) {
   root.style.colorScheme = themeObj.isDark ? 'dark' : 'light';
   root.setAttribute('data-font', fontObj.id);
   root.dataset.align = textAlign;
+  root.dataset.texture = paperTexture;
   root.style.setProperty('--reader-font', fontObj.cssVar);
   root.style.setProperty('--reader-size', `${fontSize}px`);
   root.style.setProperty('--reader-line-height', String(lineHeight));
@@ -1046,11 +1051,14 @@ function buildSettingsPaneBodyHTML(tab) {
     const activeTheme = resolveThemeObj(s.theme).id;
     const activeFont = resolveFontObj(s.fontFamily).id;
     const activeAlign = s.textAlign === 'justify' ? 'justify' : 'left';
+    const activeTexture = PAPER_TEXTURES.some((t) => t.id === s.paperTexture)
+      ? s.paperTexture
+      : (DEFAULT_SETTINGS.paperTexture || 'parchment');
 
     return `
       <div class="settings-pane__header">
         <h3 class="settings-pane__title">Внешний вид</h3>
-        <p class="settings-pane__desc">6 тем бумаги, 7 книжных шрифтов и выравнивание текста</p>
+        <p class="settings-pane__desc">6 тем бумаги, фактура, 7 книжных шрифтов и выравнивание текста</p>
       </div>
 
       <div class="settings-live-preview settings-live-preview--${escapeAttr(activeTheme)}" id="settings-live-preview">
@@ -1061,7 +1069,21 @@ function buildSettingsPaneBodyHTML(tab) {
       </div>
 
       <div class="settings-card">
-        <div class="settings-card__title">Тема страницы</div>
+        <div class="settings-style-row">
+          <div class="settings-card__title" style="margin: 0;">Тема страницы</div>
+          <div class="settings-style-group">
+            <span class="settings-inline-label">Фактура</span>
+            <div class="settings-texture-group" role="radiogroup" aria-label="Фактура бумаги">
+              ${PAPER_TEXTURES.map(
+                (tex) => `
+                <button type="button" class="texture-pill ${activeTexture === tex.id ? 'is-active' : ''}" data-set-texture="${escapeAttr(tex.id)}">
+                  ${escapeHtml(tex.name)}
+                </button>
+              `
+              ).join('')}
+            </div>
+          </div>
+        </div>
         <div class="theme-swatches" role="radiogroup" aria-label="Тема оформления">
           ${THEMES.map(
             (t) => `
@@ -1372,6 +1394,16 @@ function bindSettingsPaneEvents(pane, modal) {
       const textAlign = btn.dataset.setAlign === 'justify' ? 'justify' : 'left';
       saveSettings({ textAlign });
       pane.querySelectorAll('[data-set-align]').forEach((b) =>
+        b.classList.toggle('is-active', b === btn)
+      );
+    });
+  });
+
+  pane.querySelectorAll('[data-set-texture]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const paperTexture = btn.dataset.setTexture || 'parchment';
+      saveSettings({ paperTexture });
+      pane.querySelectorAll('[data-set-texture]').forEach((b) =>
         b.classList.toggle('is-active', b === btn)
       );
     });

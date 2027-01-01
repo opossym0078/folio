@@ -9,7 +9,7 @@
  * - Scroll & CSS Multi-Column Paginated reading modes + TOC/Bookmarks drawer
  */
 
-import { THEMES, FONTS, getSettings, saveSettings } from './config.js';
+import { THEMES, FONTS, PAPER_TEXTURES, getSettings, saveSettings } from './config.js';
 import {
   getBook,
   updateBookProgress,
@@ -21,6 +21,7 @@ import {
 import { translateText, prewarmChapterWords } from './translate-api.js';
 import { speakSentence, stopSpeech } from './tts.js';
 import { normalizeWord, analyzeWordForm } from './morphology.js';
+import { BookCurlController, snapshotSpreadPages } from './page-curl.js';
 import {
   openWordPopover,
   closeWordPopover,
@@ -39,8 +40,9 @@ let totalPages = 1;
 let totalCols = 1;
 let columnsPerSpread = 1;
 let spreadStride = 0;
-let activeTurnAnims = [];
-let turnCleanupTimer = null;
+let curlController = null;
+let pendingTurn = null;
+let dockPeekTimer = null;
 let lastVpSize = { w: 0, h: 0 };
 let readingMode = 'scroll';
 let savedWordSet = new Set();
@@ -62,8 +64,6 @@ let scrollSaveTimer = null;
 let selectionTimer = null;
 let resizeObserver = null;
 let activeSelectionText = '';
-let touchStartX = 0;
-let touchStartY = 0;
 
 /* =========================================================================
  * Public Lifecycle
@@ -96,6 +96,8 @@ export async function openBookInReader(bookId, cbs = {}) {
     fontFamily: settings.fontFamily,
     contentWidth: settings.contentWidth,
     textAlign: settings.textAlign || 'left',
+    paperTexture: settings.paperTexture || 'parchment',
+    theme: settings.theme || 'paper',
     readingMode,
   };
   savedWordSet = await getSavedWordSet();
@@ -141,10 +143,6 @@ export function getReaderContextActions() {
         currentBook.coverImage = updatedBook.coverImage;
         const titleEl = document.querySelector('#reader-toolbar .reader-book-title');
         if (titleEl) titleEl.textContent = updatedBook.title;
-        const hardcover = document.getElementById('book-hardcover');
-        if (hardcover && updatedBook.coverColor) {
-          hardcover.style.setProperty('--book-cover-color', updatedBook.coverColor);
-        }
       }
     },
   };
@@ -155,7 +153,13 @@ export function closeReaderView() {
   active = false;
   tocOpen = false;
 
-  cancelBookTurn();
+  destroyCurlController();
+  clearDockPeekTimer();
+  const hoverZone = document.getElementById('focus-dock-hover');
+  if (hoverZone) {
+    hoverZone.onpointerenter = null;
+    hoverZone.hidden = true;
+  }
 
   setFocusMode(false, { skipRecalc: true });
   closeAaPopover();
@@ -333,10 +337,45 @@ function bindToolbarEvents(container) {
     toggleFullscreen();
   });
 
-  const revealBtn = document.getElementById('focus-reveal-btn');
-  if (revealBtn) {
-    revealBtn.onclick = () => setFocusMode(false);
+  const hoverZone = document.getElementById('focus-dock-hover');
+  if (hoverZone) {
+    hoverZone.onpointerenter = () => showFocusDockPeek();
   }
+
+  const toolbar = container.querySelector('#reader-toolbar');
+  if (toolbar) {
+    toolbar.addEventListener('pointerenter', () => {
+      if (focusMode) showFocusDockPeek();
+    });
+    toolbar.addEventListener('pointerleave', () => {
+      if (focusMode) scheduleHideFocusDockPeek();
+    });
+  }
+}
+
+function clearDockPeekTimer() {
+  if (dockPeekTimer) {
+    window.clearTimeout(dockPeekTimer);
+    dockPeekTimer = null;
+  }
+}
+
+function showFocusDockPeek() {
+  clearDockPeekTimer();
+  if (focusMode) {
+    document.body.classList.add('is-dock-peek');
+  }
+}
+
+function scheduleHideFocusDockPeek() {
+  clearDockPeekTimer();
+  if (!focusMode || aaPopoverOpen) return;
+  dockPeekTimer = window.setTimeout(() => {
+    dockPeekTimer = null;
+    if (focusMode && !aaPopoverOpen) {
+      document.body.classList.remove('is-dock-peek');
+    }
+  }, 350);
 }
 
 /* =========================================================================
@@ -372,12 +411,18 @@ function closeAaPopover() {
     pop.innerHTML = '';
   }
   document.getElementById('btn-reader-aa')?.classList.remove('is-active');
+  if (focusMode) {
+    scheduleHideFocusDockPeek();
+  }
 }
 
 function renderAaPopoverContent(pop) {
   const s = getSettings();
   const lh = Number(s.lineHeight) || 1.75;
   const activeTheme = THEMES.some((t) => t.id === s.theme) ? s.theme : 'paper';
+  const activeTexture = PAPER_TEXTURES.some((t) => t.id === s.paperTexture)
+    ? s.paperTexture
+    : 'parchment';
   const activeFont =
     s.fontFamily === 'literata' ? 'serif' : s.fontFamily === 'georgia' ? 'classic' : s.fontFamily || 'serif';
   const volPct = Math.round(
@@ -403,6 +448,19 @@ function renderAaPopoverContent(pop) {
           <button type="button" class="aa-theme-btn aa-theme-btn--${escapeAttr(t.id)} ${activeTheme === t.id ? 'is-active' : ''}"
             data-aa-theme="${escapeAttr(t.id)}" title="${escapeAttr(t.name)}" aria-label="${escapeAttr(t.name)}">
             <span class="aa-theme-btn__swatch">Aa</span>
+          </button>
+        `
+        ).join('')}
+      </div>
+    </div>
+
+    <div class="aa-section">
+      <div class="aa-section__label">Фактура</div>
+      <div class="aa-pills">
+        ${PAPER_TEXTURES.map(
+          (tex) => `
+          <button type="button" class="aa-pill ${activeTexture === tex.id ? 'is-active' : ''}" data-aa-texture="${escapeAttr(tex.id)}">
+            ${escapeHtml(tex.name)}
           </button>
         `
         ).join('')}
@@ -502,6 +560,15 @@ function renderAaPopoverContent(pop) {
       return;
     }
 
+    const textureBtn = e.target.closest('[data-aa-texture]');
+    if (textureBtn) {
+      saveSettings({ paperTexture: textureBtn.dataset.aaTexture || 'parchment' });
+      pop.querySelectorAll('[data-aa-texture]').forEach((b) =>
+        b.classList.toggle('is-active', b === textureBtn)
+      );
+      return;
+    }
+
     const deltaBtn = e.target.closest('[data-aa-size-delta]');
     if (deltaBtn) {
       const cur = getSettings();
@@ -555,11 +622,13 @@ function renderAaPopoverContent(pop) {
 
 function setFocusMode(enabled, { skipRecalc = false } = {}) {
   focusMode = Boolean(enabled);
+  clearDockPeekTimer();
   document.body.classList.toggle('is-focus', focusMode);
+  document.body.classList.remove('is-dock-peek');
 
-  const revealBtn = document.getElementById('focus-reveal-btn');
+  const hoverZone = document.getElementById('focus-dock-hover');
   const progressLine = document.getElementById('focus-progress-line');
-  if (revealBtn) revealBtn.hidden = !focusMode;
+  if (hoverZone) hoverZone.hidden = !focusMode;
   if (progressLine) progressLine.hidden = !focusMode;
 
   document.getElementById('btn-reader-focus')?.classList.toggle('is-active', focusMode);
@@ -651,6 +720,7 @@ function renderCurrentChapter(options = {}) {
 
   closeWordPopover();
   hideSelectionBar();
+  destroyCurlController();
 
   if (resizeObserver) {
     resizeObserver.disconnect();
@@ -671,9 +741,8 @@ function renderCurrentChapter(options = {}) {
   const contentHTML = buildChapterContentHTML(chapter, chapterIndex, chapters.length);
 
   if (readingMode === 'paginated') {
-    const coverColor = currentBook.coverColor || '#7C4D3A';
     stage.innerHTML = `
-      <div class="book-hardcover" id="book-hardcover" style="--book-cover-color: ${escapeAttr(coverColor)}">
+      <div class="book-hardcover" id="book-hardcover">
         <div class="book-stack book-stack--left" id="book-stack-left" data-action="prev-page"
           title="Предыдущий разворот" role="button" tabindex="-1" aria-label="Предыдущий разворот"></div>
 
@@ -684,7 +753,7 @@ function renderCurrentChapter(options = {}) {
           <div class="book-page-numbers" id="book-page-numbers" aria-hidden="true"></div>
           <button type="button" class="book-edge-zone book-edge-zone--prev" data-action="prev-page" aria-label="Предыдущая страница"></button>
           <button type="button" class="book-edge-zone book-edge-zone--next" data-action="next-page" aria-label="Следующая страница"></button>
-          <div class="book-turn-stage" id="book-turn-stage" aria-hidden="true"></div>
+          <canvas class="book-curl-canvas" id="book-curl-canvas" aria-hidden="true"></canvas>
         </div>
 
         <div class="book-stack book-stack--right" id="book-stack-right" data-action="next-page"
@@ -694,6 +763,7 @@ function renderCurrentChapter(options = {}) {
 
     bindStageContentEvents(stage);
     bindPaginatedControls(stage);
+    initCurlController();
 
     pageIndex = options.targetPageIndex ?? 0;
     lastVpSize = { w: 0, h: 0 };
@@ -1272,7 +1342,7 @@ export function hideSelectionBar() {
 }
 
 /* =========================================================================
- * Physical Hardcover Open-Book Mode & Real 2-Sided 3D Book Page-Turn Engine
+ * Physical Hardcover Open-Book Mode & 60fps Canvas Paper-Curl Integration
  * ========================================================================= */
 
 function bindPaginatedControls(stage) {
@@ -1289,47 +1359,214 @@ function bindPaginatedControls(stage) {
       stepPage(1);
     });
   });
-
-  const viewport = stage.querySelector('#reader-paginated-viewport');
-  if (viewport) {
-    viewport.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1) return;
-      touchStartX = e.touches[0].clientX;
-      touchStartY = e.touches[0].clientY;
-    }, { passive: true });
-
-    viewport.addEventListener('touchend', (e) => {
-      if (e.changedTouches.length !== 1) return;
-      const sel = window.getSelection()?.toString().trim();
-      if (sel) return;
-
-      const dx = e.changedTouches[0].clientX - touchStartX;
-      const dy = e.changedTouches[0].clientY - touchStartY;
-      if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-        if (dx < 0) stepPage(1);
-        else stepPage(-1);
-      }
-    }, { passive: true });
-  }
 }
 
-function cancelBookTurn() {
-  if (turnCleanupTimer) {
-    window.clearTimeout(turnCleanupTimer);
-    turnCleanupTimer = null;
+function destroyCurlController() {
+  if (curlController) {
+    curlController.destroy();
+    curlController = null;
   }
-  while (activeTurnAnims.length > 0) {
-    const anim = activeTurnAnims.pop();
-    try {
-      anim.cancel();
-    } catch {
-      // ignore
+  pendingTurn = null;
+  document.getElementById('reader-body')?.classList.remove('is-curl-hidden');
+}
+
+function canStepDirection(dir) {
+  if (!active || readingMode !== 'paginated' || !currentBook) return false;
+  const chapters = currentBook.chapters || [];
+  if (dir === 'next') {
+    return pageIndex < totalPages - 1 || chapterIndex < chapters.length - 1;
+  }
+  if (dir === 'prev') {
+    return pageIndex > 0 || chapterIndex > 0;
+  }
+  return false;
+}
+
+function computeBodyColumnCount(body, innerWidth, colWidth, gap, isTwoCol) {
+  const colStride = colWidth + gap;
+  const scrollW = body.scrollWidth;
+  let computedCols = 1;
+  if (scrollW > innerWidth + 4) {
+    computedCols = Math.max(1, Math.round((scrollW + gap) / colStride));
+    while (computedCols > 1 && (computedCols - 1) * colStride >= scrollW - 4) {
+      computedCols -= 1;
     }
+  } else if (isTwoCol && scrollW > colWidth + 12) {
+    computedCols = 2;
   }
-  const turnStage = document.getElementById('book-turn-stage');
-  if (turnStage) {
-    turnStage.innerHTML = '';
-  }
+  return computedCols;
+}
+
+function initCurlController() {
+  destroyCurlController();
+
+  const viewport = document.getElementById('reader-paginated-viewport');
+  const canvas = document.getElementById('book-curl-canvas');
+  if (!viewport || !canvas) return;
+
+  curlController = new BookCurlController(viewport, canvas, {
+    canTurn: (dir) => canStepDirection(dir),
+
+    onDragStart: () => {
+      closeWordPopover();
+      hideSelectionBar();
+      closeAaPopover();
+    },
+
+    prepareTurn: (dir) => {
+      if (!canStepDirection(dir)) return null;
+      const body = document.getElementById('reader-body');
+      if (!body || !currentBook) return null;
+
+      const isTwoCol = columnsPerSpread === 2;
+      const themeAttr = document.documentElement.dataset.theme || 'paper';
+      const isDark = themeAttr === 'dusk' || themeAttr === 'night';
+
+      body.classList.remove('is-curl-hidden');
+      const outNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
+      const outSnap = snapshotSpreadPages(viewport, body, {
+        isTwoCol,
+        leftPageNum: outNums.left,
+        rightPageNum: outNums.right,
+        singleLabel: outNums.left,
+        isDark,
+      });
+
+      const delta = dir === 'next' ? 1 : -1;
+      const nextPage = pageIndex + delta;
+      const chapters = currentBook.chapters || [];
+
+      if (nextPage >= 0 && nextPage < totalPages) {
+        const inNums = getPageNumbersForSpread(nextPage, totalCols, columnsPerSpread, totalPages);
+        body.style.transform = `translateX(${-nextPage * spreadStride}px)`;
+        const inSnap = snapshotSpreadPages(viewport, body, {
+          isTwoCol,
+          leftPageNum: inNums.left,
+          rightPageNum: inNums.right,
+          singleLabel: inNums.left,
+          isDark,
+        });
+        body.classList.add('is-curl-hidden');
+
+        pendingTurn = {
+          dir,
+          isCrossChapter: false,
+          prevPageIndex: pageIndex,
+          targetPageIndex: nextPage,
+        };
+
+        return {
+          outLeft: outSnap.leftCanvas,
+          outRight: outSnap.rightCanvas,
+          inLeft: inSnap.leftCanvas,
+          inRight: inSnap.rightCanvas,
+          vw: outSnap.vw,
+          vh: outSnap.vh,
+          halfW: outSnap.halfW,
+          rightW: outSnap.rightW,
+          isTwoCol,
+          isDark,
+          bgColor: outSnap.bgColor,
+          snapshotMs: +(outSnap.snapshotMs + inSnap.snapshotMs).toFixed(2),
+        };
+      }
+
+      // Cross-chapter turn: temporarily mount target chapter DOM to snapshot incoming spread, then restore seamlessly
+      const targetChapterIndex = chapterIndex + delta;
+      if (targetChapterIndex < 0 || targetChapterIndex >= chapters.length) return null;
+
+      const savedNodes = Array.from(body.childNodes);
+      const prevTransform = body.style.transform;
+
+      const cs = window.getComputedStyle(viewport);
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      const innerWidth = Math.floor(viewport.clientWidth - padX);
+      const gap = isTwoCol ? 72 : (window.innerWidth <= 640 ? 24 : 48);
+      const colWidth = isTwoCol ? (innerWidth - gap) / 2 : innerWidth;
+
+      body.style.transform = 'translateX(0px)';
+      body.innerHTML = buildChapterContentHTML(chapters[targetChapterIndex], targetChapterIndex, chapters.length);
+      const targetCols = computeBodyColumnCount(body, innerWidth, colWidth, gap, isTwoCol);
+      const targetPages = Math.max(1, Math.ceil(targetCols / columnsPerSpread));
+      const targetPageIndex = dir === 'next' ? 0 : targetPages - 1;
+      const inNums = getPageNumbersForSpread(targetPageIndex, targetCols, columnsPerSpread, targetPages);
+
+      body.style.transform = `translateX(${-targetPageIndex * spreadStride}px)`;
+      const inSnap = snapshotSpreadPages(viewport, body, {
+        isTwoCol,
+        leftPageNum: inNums.left,
+        rightPageNum: inNums.right,
+        singleLabel: inNums.left,
+        isDark,
+      });
+
+      // Restore original live DOM immediately so cancelTurn is 0ms & zero-thrash
+      body.replaceChildren(...savedNodes);
+      body.style.transform = prevTransform;
+      body.classList.add('is-curl-hidden');
+
+      pendingTurn = {
+        dir,
+        isCrossChapter: true,
+        prevChapterIndex: chapterIndex,
+        prevPageIndex: pageIndex,
+        targetChapterIndex,
+        targetPageIndex,
+      };
+
+      return {
+        outLeft: outSnap.leftCanvas,
+        outRight: outSnap.rightCanvas,
+        inLeft: inSnap.leftCanvas,
+        inRight: inSnap.rightCanvas,
+        vw: outSnap.vw,
+        vh: outSnap.vh,
+        halfW: outSnap.halfW,
+        rightW: outSnap.rightW,
+        isTwoCol,
+        isDark,
+        bgColor: outSnap.bgColor,
+        snapshotMs: +(outSnap.snapshotMs + inSnap.snapshotMs).toFixed(2),
+      };
+    },
+
+    commitTurn: (dir) => {
+      const turn = pendingTurn;
+      pendingTurn = null;
+      const body = document.getElementById('reader-body');
+
+      if (!turn) {
+        stepPageInstant(dir === 'next' ? 1 : -1);
+        return;
+      }
+
+      if (!turn.isCrossChapter) {
+        pageIndex = turn.targetPageIndex;
+        applyPageTransform();
+        body?.classList.remove('is-curl-hidden');
+        updatePaginatedUI();
+        updateProgressUI();
+        scheduleProgressSave();
+        return;
+      }
+
+      chapterIndex = turn.targetChapterIndex;
+      renderCurrentChapter({ targetPageIndex: turn.targetPageIndex, immediateLayout: true });
+      saveProgressNow();
+    },
+
+    cancelTurn: () => {
+      const turn = pendingTurn;
+      pendingTurn = null;
+      const body = document.getElementById('reader-body');
+      if (turn && !turn.isCrossChapter && body) {
+        body.style.transform = `translateX(${-pageIndex * spreadStride}px)`;
+      }
+      body?.classList.remove('is-curl-hidden');
+    },
+  });
+
+  curlController.attach();
 }
 
 function getPageNumbersForSpread(pIdx = pageIndex, cols = totalCols, perSpread = columnsPerSpread, pages = totalPages) {
@@ -1345,234 +1582,6 @@ function getPageNumbersForSpread(pIdx = pageIndex, cols = totalCols, perSpread =
     left: `${pIdx + 1} / ${Math.max(1, pages)}`,
     right: '',
   };
-}
-
-function buildTurnHalfElement(bodySource, translateX, vw, vh, isRightHalf, pageNumLabel) {
-  const frag = document.createDocumentFragment();
-
-  const clip = document.createElement('div');
-  clip.className = 'book-turn-clip';
-  clip.style.width = `${vw}px`;
-  clip.style.height = `${vh}px`;
-  clip.style.left = isRightHalf ? `${-vw / 2}px` : '0px';
-
-  const clone = bodySource.cloneNode(true);
-  clone.removeAttribute('id');
-  clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
-  clone.style.transition = 'none';
-  clone.style.transform = `translateX(${translateX}px)`;
-  clip.appendChild(clone);
-  frag.appendChild(clip);
-
-  if (pageNumLabel) {
-    const numEl = document.createElement('span');
-    numEl.className = 'book-turn-page-num';
-    numEl.textContent = pageNumLabel;
-    frag.appendChild(numEl);
-  }
-
-  return frag;
-}
-
-function animateRealBookTurn({
-  direction,
-  oldBodySource,
-  oldOffset,
-  newBodySource,
-  newOffset,
-  oldNums,
-  newNums,
-}) {
-  cancelBookTurn();
-
-  try {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  } catch {
-    // ignore
-  }
-
-  const viewport = document.getElementById('reader-paginated-viewport');
-  const turnStage = document.getElementById('book-turn-stage');
-  if (!viewport || !turnStage || !oldBodySource || !newBodySource) return;
-  if (typeof turnStage.animate !== 'function') return;
-
-  const vw = viewport.clientWidth;
-  const vh = viewport.clientHeight;
-  if (vw <= 0 || vh <= 0) return;
-
-  const isNext = direction !== 'prev';
-  const isTwoCol = columnsPerSpread === 2 && viewport.classList.contains('is-two-col');
-
-  if (!isTwoCol) {
-    // 1-column mobile single-page leaf lift/settle
-    if (!isNext) {
-      const staticBg = document.createElement('div');
-      staticBg.className = 'book-turn-static-half book-turn-static-half--left';
-      staticBg.style.width = '100%';
-      staticBg.appendChild(
-        buildTurnHalfElement(oldBodySource, oldOffset, vw, vh, false, oldNums.left)
-      );
-      turnStage.appendChild(staticBg);
-    }
-
-    const leaf = document.createElement('div');
-    leaf.className = `book-turn-leaf book-turn-leaf--${isNext ? 'next' : 'prev'}`;
-
-    const front = document.createElement('div');
-    front.className = 'book-turn-face book-turn-face--front';
-    front.appendChild(
-      buildTurnHalfElement(
-        isNext ? oldBodySource : newBodySource,
-        isNext ? oldOffset : newOffset,
-        vw,
-        vh,
-        false,
-        isNext ? oldNums.left : newNums.left
-      )
-    );
-    const frontShade = document.createElement('div');
-    frontShade.className = 'book-turn-face__shade';
-    frontShade.style.background = 'linear-gradient(90deg, rgba(0,0,0,0.06), rgba(0,0,0,0.22))';
-    front.appendChild(frontShade);
-    leaf.appendChild(front);
-    turnStage.appendChild(leaf);
-
-    const dur = 380;
-    const easing = 'cubic-bezier(0.32, 0.72, 0.2, 1)';
-    const leafAnim = leaf.animate(
-      isNext
-        ? [
-            { transform: 'rotateY(0deg)', opacity: 1 },
-            { transform: 'rotateY(-85deg)', opacity: 0.92, offset: 0.72 },
-            { transform: 'rotateY(-108deg)', opacity: 0 },
-          ]
-        : [
-            { transform: 'rotateY(-96deg)', opacity: 0.35 },
-            { transform: 'rotateY(0deg)', opacity: 1 },
-          ],
-      { duration: dur, easing, fill: 'forwards' }
-    );
-    const shadeAnim = frontShade.animate(
-      isNext ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0.85 }, { opacity: 0 }],
-      { duration: dur, easing, fill: 'forwards' }
-    );
-    activeTurnAnims.push(leafAnim, shadeAnim);
-    leafAnim.onfinish = cancelBookTurn;
-    turnCleanupTimer = window.setTimeout(cancelBookTurn, dur + 80);
-    return;
-  }
-
-  // 2-column desktop physical book: static outgoing half + 2-sided turning leaf + under-page shadow
-  const staticHalf = document.createElement('div');
-  staticHalf.className = `book-turn-static-half book-turn-static-half--${isNext ? 'left' : 'right'}`;
-  staticHalf.appendChild(
-    buildTurnHalfElement(
-      oldBodySource,
-      oldOffset,
-      vw,
-      vh,
-      !isNext,
-      isNext ? oldNums.left : oldNums.right
-    )
-  );
-
-  const underShadow = document.createElement('div');
-  underShadow.className = 'book-turn-under-shadow';
-  underShadow.style.background = isNext
-    ? 'linear-gradient(90deg, transparent 50%, rgba(0, 0, 0, 0.22) 50%, rgba(0, 0, 0, 0.08) 64%, transparent 82%)'
-    : 'linear-gradient(270deg, transparent 50%, rgba(0, 0, 0, 0.22) 50%, rgba(0, 0, 0, 0.08) 64%, transparent 82%)';
-
-  const leaf = document.createElement('div');
-  leaf.className = `book-turn-leaf book-turn-leaf--${isNext ? 'next' : 'prev'}`;
-
-  // Front face = outgoing half that lifts off the page
-  const front = document.createElement('div');
-  front.className = 'book-turn-face book-turn-face--front';
-  front.appendChild(
-    buildTurnHalfElement(
-      oldBodySource,
-      oldOffset,
-      vw,
-      vh,
-      isNext,
-      isNext ? oldNums.right : oldNums.left
-    )
-  );
-  const frontShade = document.createElement('div');
-  frontShade.className = 'book-turn-face__shade';
-  frontShade.style.background = isNext
-    ? 'linear-gradient(90deg, rgba(0, 0, 0, 0.22) 0%, rgba(0, 0, 0, 0.07) 42%, rgba(0, 0, 0, 0.14) 100%)'
-    : 'linear-gradient(270deg, rgba(0, 0, 0, 0.22) 0%, rgba(0, 0, 0, 0.07) 42%, rgba(0, 0, 0, 0.14) 100%)';
-  front.appendChild(frontShade);
-
-  // Back face = incoming opposite half that settles cleanly onto the book
-  const back = document.createElement('div');
-  back.className = 'book-turn-face book-turn-face--back';
-  back.appendChild(
-    buildTurnHalfElement(
-      newBodySource,
-      newOffset,
-      vw,
-      vh,
-      !isNext,
-      isNext ? newNums.left : newNums.right
-    )
-  );
-  const backShade = document.createElement('div');
-  backShade.className = 'book-turn-face__shade';
-  backShade.style.background = isNext
-    ? 'linear-gradient(270deg, rgba(0, 0, 0, 0.24) 0%, rgba(0, 0, 0, 0.08) 45%, rgba(0, 0, 0, 0.12) 100%)'
-    : 'linear-gradient(90deg, rgba(0, 0, 0, 0.24) 0%, rgba(0, 0, 0, 0.08) 45%, rgba(0, 0, 0, 0.12) 100%)';
-  back.appendChild(backShade);
-
-  leaf.appendChild(front);
-  leaf.appendChild(back);
-
-  turnStage.appendChild(staticHalf);
-  turnStage.appendChild(underShadow);
-  turnStage.appendChild(leaf);
-
-  const dur = 500;
-  const easing = 'cubic-bezier(0.32, 0.72, 0.2, 1)';
-
-  const leafAnim = leaf.animate(
-    [
-      { transform: 'rotateY(0deg)' },
-      { transform: isNext ? 'rotateY(-180deg)' : 'rotateY(180deg)' },
-    ],
-    { duration: dur, easing, fill: 'forwards' }
-  );
-
-  const frontShadeAnim = frontShade.animate(
-    [
-      { opacity: 0 },
-      { opacity: 0.75, offset: 0.5 },
-      { opacity: 1 },
-    ],
-    { duration: dur, easing, fill: 'forwards' }
-  );
-
-  const backShadeAnim = backShade.animate(
-    [
-      { opacity: 1 },
-      { opacity: 0.75, offset: 0.5 },
-      { opacity: 0 },
-    ],
-    { duration: dur, easing, fill: 'forwards' }
-  );
-
-  const underAnim = underShadow.animate(
-    [
-      { opacity: 0.95 },
-      { opacity: 0.35, offset: 0.55 },
-      { opacity: 0 },
-    ],
-    { duration: dur, easing, fill: 'forwards' }
-  );
-
-  activeTurnAnims.push(leafAnim, frontShadeAnim, backShadeAnim, underAnim);
-  leafAnim.onfinish = cancelBookTurn;
-  turnCleanupTimer = window.setTimeout(cancelBookTurn, dur + 90);
 }
 
 function updateBookStacks() {
@@ -1620,7 +1629,8 @@ function recalculatePagination(options = {}) {
   const body = document.getElementById('reader-body');
   if (!viewport || !body) return;
 
-  cancelBookTurn();
+  curlController?.cancel();
+  body.classList.remove('is-curl-hidden');
 
   const isTwoCol = window.innerWidth >= 860;
   columnsPerSpread = isTwoCol ? 2 : 1;
@@ -1640,7 +1650,6 @@ function recalculatePagination(options = {}) {
 
   const gap = isTwoCol ? 72 : (window.innerWidth <= 640 ? 24 : 48);
   const colWidth = isTwoCol ? (innerWidth - gap) / 2 : innerWidth;
-  const colStride = colWidth + gap;
   spreadStride = innerWidth + gap;
 
   const prevRatio = totalPages > 1 ? pageIndex / (totalPages - 1) : 0;
@@ -1657,18 +1666,7 @@ function recalculatePagination(options = {}) {
   body.style.transition = 'none';
   body.style.transform = 'translateX(0px)';
 
-  const scrollW = body.scrollWidth;
-  let computedCols = 1;
-  if (scrollW > innerWidth + 4) {
-    computedCols = Math.max(1, Math.round((scrollW + gap) / colStride));
-    while (computedCols > 1 && (computedCols - 1) * colStride >= scrollW - 4) {
-      computedCols -= 1;
-    }
-  } else if (isTwoCol && scrollW > colWidth + 12) {
-    computedCols = 2;
-  }
-
-  totalCols = computedCols;
+  totalCols = computeBodyColumnCount(body, innerWidth, colWidth, gap, isTwoCol);
   totalPages = Math.max(1, Math.ceil(totalCols / columnsPerSpread));
 
   if (Number.isFinite(options.targetParagraphIndex)) {
@@ -1696,89 +1694,42 @@ function recalculatePagination(options = {}) {
   updateProgressUI();
 }
 
+function stepPageInstant(delta) {
+  if (!active || readingMode !== 'paginated' || !currentBook) return;
+  const chapters = currentBook.chapters || [];
+  const nextPage = pageIndex + delta;
+
+  if (nextPage >= 0 && nextPage < totalPages) {
+    pageIndex = nextPage;
+    applyPageTransform();
+    document.getElementById('reader-body')?.classList.remove('is-curl-hidden');
+    updatePaginatedUI();
+    updateProgressUI();
+    scheduleProgressSave();
+    return;
+  }
+
+  if (delta > 0 && chapterIndex < chapters.length - 1) {
+    chapterIndex += 1;
+    renderCurrentChapter({ targetPageIndex: 0, immediateLayout: true });
+    saveProgressNow();
+  } else if (delta < 0 && chapterIndex > 0) {
+    chapterIndex -= 1;
+    renderCurrentChapter({ targetPageIndex: Infinity, immediateLayout: true });
+    saveProgressNow();
+  }
+}
+
 function stepPage(delta) {
   if (!active || readingMode !== 'paginated' || !currentBook) return;
   closeWordPopover();
   hideSelectionBar();
 
-  const chapters = currentBook.chapters || [];
-  const nextPage = pageIndex + delta;
-  const direction = delta > 0 ? 'next' : 'prev';
-  const bodyEl = document.getElementById('reader-body');
-
-  if (nextPage >= 0 && nextPage < totalPages) {
-    const oldOffset = -pageIndex * spreadStride;
-    const oldNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
-
-    pageIndex = nextPage;
-    const newOffset = -pageIndex * spreadStride;
-    const newNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
-
-    applyPageTransform();
-    updatePaginatedUI();
-    updateProgressUI();
-    scheduleProgressSave();
-
-    if (bodyEl) {
-      animateRealBookTurn({
-        direction,
-        oldBodySource: bodyEl,
-        oldOffset,
-        newBodySource: bodyEl,
-        newOffset,
-        oldNums,
-        newNums,
-      });
-    }
-    return;
-  }
-
-  if (delta > 0 && chapterIndex < chapters.length - 1) {
-    const oldBodySnapshot = bodyEl ? bodyEl.cloneNode(true) : null;
-    const oldOffset = -pageIndex * spreadStride;
-    const oldNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
-
-    chapterIndex += 1;
-    renderCurrentChapter({ targetPageIndex: 0, immediateLayout: true });
-    saveProgressNow();
-
-    const newBodyEl = document.getElementById('reader-body');
-    const newOffset = -pageIndex * spreadStride;
-    const newNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
-    if (oldBodySnapshot && newBodyEl) {
-      animateRealBookTurn({
-        direction: 'next',
-        oldBodySource: oldBodySnapshot,
-        oldOffset,
-        newBodySource: newBodyEl,
-        newOffset,
-        oldNums,
-        newNums,
-      });
-    }
-  } else if (delta < 0 && chapterIndex > 0) {
-    const oldBodySnapshot = bodyEl ? bodyEl.cloneNode(true) : null;
-    const oldOffset = -pageIndex * spreadStride;
-    const oldNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
-
-    chapterIndex -= 1;
-    renderCurrentChapter({ targetPageIndex: Infinity, immediateLayout: true });
-    saveProgressNow();
-
-    const newBodyEl = document.getElementById('reader-body');
-    const newOffset = -pageIndex * spreadStride;
-    const newNums = getPageNumbersForSpread(pageIndex, totalCols, columnsPerSpread, totalPages);
-    if (oldBodySnapshot && newBodyEl) {
-      animateRealBookTurn({
-        direction: 'prev',
-        oldBodySource: oldBodySnapshot,
-        oldOffset,
-        newBodySource: newBodyEl,
-        newOffset,
-        oldNums,
-        newNums,
-      });
-    }
+  const dir = delta > 0 ? 'next' : 'prev';
+  if (curlController) {
+    curlController.animateTurn(dir);
+  } else {
+    stepPageInstant(delta);
   }
 }
 
@@ -2177,6 +2128,9 @@ function handleSettingsChanged(e) {
     prevLayout.fontFamily !== settings.fontFamily ||
     prevLayout.contentWidth !== settings.contentWidth ||
     prevLayout.textAlign !== (settings.textAlign || 'left');
+  const visualSurfaceChanged =
+    prevLayout.theme !== (settings.theme || 'paper') ||
+    prevLayout.paperTexture !== (settings.paperTexture || 'parchment');
 
   lastLayoutSettings = {
     fontSize: settings.fontSize,
@@ -2184,6 +2138,8 @@ function handleSettingsChanged(e) {
     fontFamily: settings.fontFamily,
     contentWidth: settings.contentWidth,
     textAlign: settings.textAlign || 'left',
+    paperTexture: settings.paperTexture || 'parchment',
+    theme: settings.theme || 'paper',
     readingMode: desiredMode,
   };
 
@@ -2207,9 +2163,11 @@ function handleSettingsChanged(e) {
     return;
   }
 
-  // Only recalculate pagination when layout/typography actually changed (skip on theme/audio toggles!)
+  // Only recalculate pagination when layout/typography actually changed (skip on theme/texture/audio toggles!)
   if (readingMode === 'paginated' && layoutMetricsChanged) {
     window.requestAnimationFrame(() => recalculatePagination({ preserveRatio: true }));
+  } else if (readingMode === 'paginated' && visualSurfaceChanged) {
+    curlController?.cancel();
   }
 }
 
