@@ -228,6 +228,10 @@ function handleNativeBackNavigation() {
       getReaderContextActions()?.toggleFocus?.();
       return true;
     }
+    if (document.documentElement.classList.contains('is-native-fullscreen')) {
+      getReaderContextActions()?.exitFullscreen?.();
+      return true;
+    }
     const readerActions = getReaderContextActions();
     if (readerActions?.backToLibrary) {
       readerActions.backToLibrary();

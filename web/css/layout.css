@@ -1116,6 +1116,11 @@ html.is-native-android {
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+html.is-native-android.is-native-fullscreen {
+  --safe-top: 0px !important;
+  --safe-bottom: 0px !important;
+}
+
 html.is-native-android .app-header,
 html.is-native-android .topbar {
   padding-top: var(--safe-top, env(safe-area-inset-top, 0px));

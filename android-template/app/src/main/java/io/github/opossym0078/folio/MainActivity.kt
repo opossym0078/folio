@@ -22,6 +22,7 @@ import android.speech.tts.Voice
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -96,8 +97,12 @@ class MainActivity : Activity() {
 
     @Volatile private var pendingUpdateJson: String = ""
     @Volatile private var pendingIncomingBookJson: String = ""
+    @Volatile private var realInsetTopDp: Int = 0
+    @Volatile private var realInsetBottomDp: Int = 0
     @Volatile private var insetTopDp: Int = 0
     @Volatile private var insetBottomDp: Int = 0
+    @Volatile private var nativeFullscreen: Boolean = false
+    @Volatile private var lastIsDark: Boolean = false
     @Volatile private var webPageLoaded: Boolean = false
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -131,8 +136,18 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (nativeFullscreen) {
+            applySystemUiState()
+        }
         if (webPageLoaded) {
             scheduleOtaCheck(force = false)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && nativeFullscreen) {
+            applySystemUiStateOnUiThread()
         }
     }
 
@@ -177,7 +192,13 @@ class MainActivity : Activity() {
     private fun setupEdgeToEdge() {
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
-        if (Build.VERSION.SDK_INT >= 30) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = lp
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false)
         } else {
             @Suppress("DEPRECATION")
@@ -194,7 +215,7 @@ class MainActivity : Activity() {
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
             val topPx: Int
             val bottomPx: Int
-            if (Build.VERSION.SDK_INT >= 30) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val sb = insets.getInsets(
                     WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
                 )
@@ -206,23 +227,85 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION")
                 bottomPx = insets.systemWindowInsetBottom
             }
-            val newTop = Math.round(topPx / density)
-            val newBottom = Math.round(bottomPx / density)
+            val measuredTop = Math.round(topPx / density)
+            val measuredBottom = Math.round(bottomPx / density)
+            if (!nativeFullscreen) {
+                realInsetTopDp = measuredTop
+                realInsetBottomDp = measuredBottom
+            }
+            val newTop = if (nativeFullscreen) 0 else realInsetTopDp
+            val newBottom = if (nativeFullscreen) 0 else realInsetBottomDp
             if (newTop != insetTopDp || newBottom != insetBottomDp) {
                 insetTopDp = newTop
                 insetBottomDp = newBottom
-                val payload = JSONObject()
-                    .put("top", insetTopDp)
-                    .put("bottom", insetBottomDp)
-                    .toString()
-                dispatchWebEvent("folio:insets-changed", payload)
+                dispatchInsetsChanged(insetTopDp, insetBottomDp)
             }
             insets
         }
         target.requestApplyInsets()
     }
 
+    private fun dispatchInsetsChanged(top: Int, bottom: Int) {
+        val payload = JSONObject()
+            .put("top", top)
+            .put("bottom", bottom)
+            .toString()
+        dispatchWebEvent("folio:insets-changed", payload)
+    }
+
+    private fun applySystemUiState() {
+        mainHandler.post { applySystemUiStateOnUiThread() }
+    }
+
+    private fun applySystemUiStateOnUiThread() {
+        val lightIcons = !lastIsDark
+        if (nativeFullscreen) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.insetsController?.let { ctrl ->
+                    ctrl.systemBarsBehavior =
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    ctrl.hide(WindowInsets.Type.systemBars())
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        or View.SYSTEM_UI_FLAG_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    )
+            }
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.insetsController?.let { ctrl ->
+                    ctrl.show(WindowInsets.Type.systemBars())
+                    val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    ctrl.setSystemBarsAppearance(if (lightIcons) mask else 0, mask)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                var flags = (
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    )
+                if (lightIcons) {
+                    @Suppress("DEPRECATION")
+                    flags = flags or
+                        View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                        View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                }
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = flags
+            }
+        }
+    }
+
     private fun applySystemBars(isDark: Boolean, bgHex: String) {
+        lastIsDark = isDark
         mainHandler.post {
             try {
                 if (bgHex.isNotBlank()) {
@@ -232,24 +315,30 @@ class MainActivity : Activity() {
                 }
             } catch (_: Throwable) {
             }
-            val lightIcons = !isDark
-            if (Build.VERSION.SDK_INT >= 30) {
-                val ctrl = window.insetsController
-                val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-                ctrl?.setSystemBarsAppearance(if (lightIcons) mask else 0, mask)
+            applySystemUiStateOnUiThread()
+        }
+    }
+
+    private fun setNativeFullscreenInternal(enabled: Boolean) {
+        nativeFullscreen = enabled
+        mainHandler.post {
+            applySystemUiStateOnUiThread()
+            if (enabled) {
+                insetTopDp = 0
+                insetBottomDp = 0
+                dispatchInsetsChanged(0, 0)
             } else {
-                @Suppress("DEPRECATION")
-                var flags = window.decorView.systemUiVisibility
-                @Suppress("DEPRECATION")
-                flags = if (lightIcons) {
-                    flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-                } else {
-                    flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv() and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+                insetTopDp = realInsetTopDp
+                insetBottomDp = realInsetBottomDp
+                dispatchInsetsChanged(insetTopDp, insetBottomDp)
+                try {
+                    window.decorView.requestApplyInsets()
+                    webView.requestApplyInsets()
+                } catch (_: Throwable) {
                 }
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility = flags
             }
+            val fsPayload = JSONObject().put("fullscreen", enabled).toString()
+            dispatchWebEvent("folio:fullscreen-changed", fsPayload)
         }
     }
 
@@ -1071,10 +1160,18 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
-        fun insetTop(): Int = insetTopDp
+        fun setFullscreen(enabled: Boolean) {
+            setNativeFullscreenInternal(enabled)
+        }
 
         @JavascriptInterface
-        fun insetBottom(): Int = insetBottomDp
+        fun isFullscreen(): Boolean = nativeFullscreen
+
+        @JavascriptInterface
+        fun insetTop(): Int = if (nativeFullscreen) 0 else insetTopDp
+
+        @JavascriptInterface
+        fun insetBottom(): Int = if (nativeFullscreen) 0 else insetBottomDp
 
         @JavascriptInterface
         fun haptic(kind: String?) {

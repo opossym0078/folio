@@ -105,7 +105,7 @@ def build_deploy(
     out_dir: Path,
     build_number: int,
     commit: str,
-    native_version: int = 1,
+    native_version: int = 2,
 ) -> dict:
     src_dir = src_dir.resolve()
     out_dir = out_dir.resolve()
@@ -240,7 +240,7 @@ def main() -> None:
     parser.add_argument("--src", default="web", help="Source web directory (default: web)")
     parser.add_argument("--out", default="_site", help="Output deploy directory (default: _site)")
     parser.add_argument("--build-number", type=int, default=1, help="Monotonic build number (default: 1)")
-    parser.add_argument("--native-version", type=int, default=1, help="Native APK schema version (default: 1)")
+    parser.add_argument("--native-version", type=int, default=2, help="Native APK schema version (default: 2)")
     parser.add_argument("--commit", default="local", help="Git commit SHA (default: local)")
     parser.add_argument("--repo", default="opossym0078/folio", help="GitHub repo owner/name")
     parser.add_argument(

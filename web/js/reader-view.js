@@ -51,6 +51,7 @@ let aaPopoverOpen = false;
 let volumePopoverOpen = false;
 let volumeHoverTimer = null;
 let focusMode = false;
+let nativeFullscreenActive = false;
 let paraTranslations = new Map();
 let chapterWordOffsets = [];
 let totalBookWords = 1;
@@ -89,6 +90,10 @@ export async function openBookInReader(bookId, cbs = {}) {
   active = true;
   currentBook = book;
   paraTranslations = new Map();
+  if (hasNativeFullscreenBridge()) {
+    nativeFullscreenActive = readNativeFullscreenState();
+    document.documentElement.classList.toggle('is-native-fullscreen', nativeFullscreenActive);
+  }
   computeChapterWordOffsets(book);
 
   const settings = getSettings();
@@ -130,6 +135,7 @@ export function getReaderContextActions() {
       saveSettings({ readingMode: nextMode });
     },
     toggleFullscreen: () => toggleFullscreen(),
+    exitFullscreen: () => exitFullscreenCleanly(),
     toggleFocus: () => setFocusMode(!focusMode),
     backToLibrary: () => {
       saveProgressNow();
@@ -790,7 +796,25 @@ function setFocusMode(enabled, { skipRecalc = false } = {}) {
   }
 }
 
+function hasNativeFullscreenBridge() {
+  return typeof window !== 'undefined' && typeof window.FolioApp?.setFullscreen === 'function';
+}
+
+function readNativeFullscreenState() {
+  try {
+    if (typeof window.FolioApp?.isFullscreen === 'function') {
+      return Boolean(window.FolioApp.isFullscreen());
+    }
+  } catch {
+    // Ignore bridge error
+  }
+  return nativeFullscreenActive;
+}
+
 function isFullscreenActive() {
+  if (hasNativeFullscreenBridge()) {
+    return nativeFullscreenActive;
+  }
   return Boolean(
     document.fullscreenElement ||
     document.webkitFullscreenElement ||
@@ -808,6 +832,27 @@ function syncFullscreenButtonUI() {
 }
 
 async function toggleFullscreen() {
+  if (hasNativeFullscreenBridge()) {
+    const next = !nativeFullscreenActive;
+    nativeFullscreenActive = next;
+    document.documentElement.classList.toggle('is-native-fullscreen', next);
+    try {
+      window.FolioApp.setFullscreen(next);
+      window.FolioApp?.haptic?.('tap');
+    } catch {
+      // Ignore bridge error
+    }
+    syncFullscreenButtonUI();
+    if (readingMode === 'paginated') {
+      window.setTimeout(() => {
+        if (active && readingMode === 'paginated') {
+          recalculatePagination({ preserveRatio: true });
+        }
+      }, 80);
+    }
+    return;
+  }
+
   if (isFullscreenActive()) {
     await exitFullscreenCleanly();
   } else {
@@ -833,6 +878,28 @@ async function toggleFullscreen() {
 }
 
 async function exitFullscreenCleanly() {
+  if (hasNativeFullscreenBridge()) {
+    const wasActive = nativeFullscreenActive || document.documentElement.classList.contains('is-native-fullscreen');
+    nativeFullscreenActive = false;
+    document.documentElement.classList.remove('is-native-fullscreen');
+    if (wasActive) {
+      try {
+        window.FolioApp.setFullscreen(false);
+      } catch {
+        // Ignore bridge error
+      }
+    }
+    syncFullscreenButtonUI();
+    if (active && readingMode === 'paginated') {
+      window.setTimeout(() => {
+        if (active && readingMode === 'paginated') {
+          recalculatePagination({ preserveRatio: true });
+        }
+      }, 80);
+    }
+    return;
+  }
+
   document.documentElement.classList.remove('is-fullscreen');
   document.body.classList.remove('is-fullscreen');
   try {
@@ -845,6 +912,22 @@ async function exitFullscreenCleanly() {
     // Ignore browser fullscreen restrictions
   }
   syncFullscreenButtonUI();
+}
+
+function handleNativeFullscreenChanged(e) {
+  const next = typeof e?.detail?.fullscreen === 'boolean'
+    ? e.detail.fullscreen
+    : readNativeFullscreenState();
+  nativeFullscreenActive = next;
+  document.documentElement.classList.toggle('is-native-fullscreen', next);
+  syncFullscreenButtonUI();
+  if (active && readingMode === 'paginated') {
+    window.setTimeout(() => {
+      if (active && readingMode === 'paginated') {
+        recalculatePagination({ preserveRatio: true });
+      }
+    }, 80);
+  }
 }
 
 function handleFullscreenChange() {
@@ -2474,6 +2557,7 @@ function attachGlobalListeners() {
   window.addEventListener('folio:settings-changed', handleSettingsChanged);
   window.addEventListener('folio:vocab-changed', handleVocabChanged);
   window.addEventListener('folio:cloud-progress-updated', handleCloudProgressUpdated);
+  window.addEventListener('folio:fullscreen-changed', handleNativeFullscreenChanged);
   document.addEventListener('keydown', handleKeyDown, true);
   document.addEventListener('mousedown', handleDocumentMouseDown);
   document.addEventListener('selectionchange', handleSelectionChange);
@@ -2487,6 +2571,7 @@ function detachGlobalListeners() {
   window.removeEventListener('folio:settings-changed', handleSettingsChanged);
   window.removeEventListener('folio:vocab-changed', handleVocabChanged);
   window.removeEventListener('folio:cloud-progress-updated', handleCloudProgressUpdated);
+  window.removeEventListener('folio:fullscreen-changed', handleNativeFullscreenChanged);
   document.removeEventListener('keydown', handleKeyDown, true);
   document.removeEventListener('mousedown', handleDocumentMouseDown);
   document.removeEventListener('selectionchange', handleSelectionChange);
