@@ -1182,11 +1182,12 @@ function buildSettingsPaneBodyHTML(tab) {
 
   if (tab === 'reading') {
     const volPct = Math.round(clampNumber(s.speechVolume, 0, 1, 1.0) * 100);
+    const voiceQuality = s.voiceQuality === 'natural' ? 'natural' : 'instant';
 
     return `
       <div class="settings-pane__header">
         <h3 class="settings-pane__title">Чтение и звук</h3>
-        <p class="settings-pane__desc">Разворот книги, подсветка словаря, акцент и громкость</p>
+        <p class="settings-pane__desc">Разворот книги, подсветка словаря, голос и громкость</p>
       </div>
 
       <div class="settings-card">
@@ -1200,7 +1201,7 @@ function buildSettingsPaneBodyHTML(tab) {
         <div class="setting-row">
           <div>
             <div class="setting-label">Подсвечивать сохранённые слова</div>
-            <div class="setting-hint">Тонкое подчёркивание слов из словаря в книге</div>
+            <div class="setting-hint">Мягкая подсветка слов и фраз из словаря в книге</div>
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="set-highlight-saved" ${s.highlightSavedWords ? 'checked' : ''}>
@@ -1210,7 +1211,12 @@ function buildSettingsPaneBodyHTML(tab) {
       </div>
 
       <div class="settings-card">
-        <div class="settings-card__title">Озвучка и произношение</div>
+        <div class="settings-font-row">
+          <div class="settings-card__title" style="margin: 0;">Озвучка и произношение</div>
+          <button type="button" class="btn btn--soft btn--sm" id="btn-test-voice">
+            Проверить голос
+          </button>
+        </div>
 
         <div class="setting-row">
           <div>
@@ -1226,6 +1232,14 @@ function buildSettingsPaneBodyHTML(tab) {
         <div class="segmented-control">
           <button type="button" class="segment-btn ${s.accent !== 'uk' ? 'is-active' : ''}" data-set-accent="us">US · Американский</button>
           <button type="button" class="segment-btn ${s.accent === 'uk' ? 'is-active' : ''}" data-set-accent="uk">UK · Британский</button>
+        </div>
+
+        <div class="settings-style-row">
+          <span class="setting-label">Голос при клике</span>
+          <div class="settings-align-group" role="radiogroup" aria-label="Голос при клике">
+            <button type="button" class="align-pill ${voiceQuality === 'instant' ? 'is-active' : ''}" data-set-voice-quality="instant">Мгновенный (офлайн)</button>
+            <button type="button" class="align-pill ${voiceQuality === 'natural' ? 'is-active' : ''}" data-set-voice-quality="natural">Нейросеть (онлайн)</button>
+          </div>
         </div>
 
         <div class="settings-sliders-grid settings-sliders-grid--2col">
@@ -1244,12 +1258,6 @@ function buildSettingsPaneBodyHTML(tab) {
             </div>
             <input id="set-speech-volume" class="setting-slider" type="range" min="0" max="100" step="5" value="${volPct}">
           </div>
-        </div>
-
-        <div>
-          <button type="button" class="btn btn--soft btn--sm" id="btn-test-voice">
-            Проверить голос
-          </button>
         </div>
       </div>
     `;
@@ -1493,6 +1501,16 @@ function bindSettingsPaneEvents(pane, modal) {
       const accent = btn.dataset.setAccent;
       saveSettings({ accent });
       pane.querySelectorAll('[data-set-accent]').forEach((b) =>
+        b.classList.toggle('is-active', b === btn)
+      );
+    });
+  });
+
+  pane.querySelectorAll('[data-set-voice-quality]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const voiceQuality = btn.dataset.setVoiceQuality === 'natural' ? 'natural' : 'instant';
+      saveSettings({ voiceQuality });
+      pane.querySelectorAll('[data-set-voice-quality]').forEach((b) =>
         b.classList.toggle('is-active', b === btn)
       );
     });

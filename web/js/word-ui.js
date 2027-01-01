@@ -296,13 +296,20 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
 
   // 2) Synchronous 0ms lookup from RAM / offline quick-dict.json!
   const quickSync = safeQuickWordSync(rawWord);
-  if (quickSync && quickSync.quickTranslation) {
+  const quickSyncHasIpa = Boolean(
+    quickSync && (quickSync.phonetic || quickSync.phonetics?.us || quickSync.phonetics?.uk)
+  );
+  const hasQuickComplete = Boolean(
+    quickSync && (quickSync.hasCompleteQuick || (quickSync.quickTranslation && quickSyncHasIpa))
+  );
+
+  if (hasQuickComplete) {
     activeWordData = enrichLookupData(quickSync, morph, rawWord);
     activeDetailsLoaded = Boolean(quickSync.detailsLoaded);
     quickLoading = false;
   } else {
     activeWordData = enrichLookupData(
-      { quickTranslation: '', isInstant: false, detailsLoaded: false },
+      { quickTranslation: '', quickAlts: [], phonetic: '', isInstant: false, detailsLoaded: false },
       morph,
       rawWord
     );
@@ -317,41 +324,57 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
   const openPos = positionPopover(popover, wordEl, false);
   animatePopoverOpen(popover, openPos ? openPos.placeAbove : true);
 
-  // Fast fallback ONLY when word wasn't in quick-dict / chapter cache yet
+  // Fast complete fallback (~160ms parallel Google + Datamuse) ONLY when word lacked translation or IPA in RAM
   if (quickLoading) {
     fetchQuickTranslationFast(rawWord)
       .then((fastRes) => {
         if (seq !== lookupSeq) return;
         quickLoading = false;
-        const fastTr =
-          typeof fastRes === 'string'
-            ? fastRes.trim()
-            : String(fastRes?.translation || '').trim();
-        const fastAlts =
-          fastRes && typeof fastRes === 'object' && Array.isArray(fastRes.alts)
-            ? fastRes.alts.filter(Boolean)
-            : [];
+        const fastObj = fastRes && typeof fastRes === 'object' ? fastRes : { translation: String(fastRes || '') };
+        const fastTr = String(fastObj.translation || '').trim() || String(quickSync?.quickTranslation || '').trim();
+        const fastAlts = Array.isArray(fastObj.alts) && fastObj.alts.length > 0
+          ? fastObj.alts.filter(Boolean)
+          : (Array.isArray(quickSync?.quickAlts) ? quickSync.quickAlts.filter(Boolean) : []);
+        const fastIpa = String(fastObj.ipa || '').trim() || String(quickSync?.phonetic || '').trim();
+        const fastGloss = String(fastObj.shortGloss || '').trim() || String(quickSync?.shortGloss || '').trim();
+        const fastProper = Boolean(fastObj.isProperName || quickSync?.isProperName);
+
         if (fastTr && !activeWordData.quickTranslation) {
           activeWordData.quickTranslation = fastTr;
         }
         if (fastAlts.length > 0 && (!Array.isArray(activeWordData.quickAlts) || activeWordData.quickAlts.length === 0)) {
           activeWordData.quickAlts = fastAlts;
         }
+        if (fastIpa && !activeWordData.phonetic) {
+          activeWordData.phonetic = fastIpa;
+          activeWordData.phonetics = {
+            ...(activeWordData.phonetics || {}),
+            us: activeWordData.phonetics?.us || fastIpa,
+          };
+        }
+        if (fastGloss && !activeWordData.shortGloss) {
+          activeWordData.shortGloss = fastGloss;
+        }
+        if (fastProper && !activeWordData.isProperName) {
+          activeWordData.isProperName = true;
+        }
+
         if (activeState === 'compact' && !popover.hidden) {
           renderCompactPopover(popover);
           positionPopover(popover, wordEl, false);
         } else if (activeState === 'expanded' && !popover.hidden) {
-          const trEl = popover.querySelector('.word-popover__exp-tr');
-          if (trEl && activeWordData.quickTranslation) {
-            trEl.textContent = activeWordData.quickTranslation;
-          }
+          updateExpandedInPlace(popover);
         }
       })
       .catch(() => {
         if (seq !== lookupSeq) return;
         quickLoading = false;
+        if (quickSync?.quickTranslation && !activeWordData.quickTranslation) {
+          activeWordData = enrichLookupData(quickSync, morph, rawWord);
+        }
         if (activeState === 'compact' && !popover.hidden) {
           renderCompactPopover(popover);
+          positionPopover(popover, wordEl, false);
         }
       });
   }
@@ -366,7 +389,7 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
     })
     .catch(() => {});
 
-  // 3) Simultaneously preload full definitions, EN+RU examples & native audio in background!
+  // 3) Simultaneously preload full definitions, EN+RU examples & native audio in background for Click 2!
   activeDetailPromise = lookupWord(rawWord, currentContext.sentence)
     .then(async (fullResult) => {
       if (seq !== lookupSeq) return null;
@@ -381,10 +404,11 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
       const hadProper = Boolean(prevData.isProperName);
 
       const merged = enrichLookupData(fullResult, morph, rawWord);
-      if (!merged.quickTranslation && prevQuick) {
+      // Preserve displayed instant translation & alts so compact card never jumps/changes mid-read
+      if (prevQuick) {
         merged.quickTranslation = prevQuick;
       }
-      if ((!Array.isArray(merged.quickAlts) || merged.quickAlts.length === 0) && prevQuickAlts.length > 0) {
+      if (prevQuickAlts.length > 0) {
         merged.quickAlts = prevQuickAlts;
       }
       if (!merged.shortGloss && prevData.shortGloss) {
@@ -408,13 +432,12 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
       }
 
       if (activeState === 'compact' && !popover.hidden) {
-        const nextAlts = collectAltTranslations(activeWordData, activeWordData.quickTranslation || '');
-        const needsRerender = !hadQuickTranslation || (!hadQuickAlts && nextAlts.length > 0);
-        if (needsRerender) {
+        if (!hadQuickTranslation) {
           renderCompactPopover(popover);
           if (activeAnchorEl) positionPopover(popover, activeAnchorEl, false);
         } else {
-          // Keep compact popover rock-steady: quietly patch only missing IPA / gloss / proper badge in place
+          // Rock-steady compact card: NEVER re-render/jump translation or alts once displayed.
+          // Only silently patch missing gloss/proper badge if card had NEITHER alts NOR gloss.
           syncSavedButtonsInPopover(popover);
           let patchedLayout = false;
           if (!hadIpa) {
@@ -431,7 +454,7 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
               if (ipaEl) ipaEl.textContent = nextIpa;
             }
           }
-          if (!hadProper && activeWordData.isProperName) {
+          if (!hadProper && activeWordData.isProperName && !hadQuickAlts) {
             const headerEl = popover.querySelector('.word-popover__header');
             if (headerEl && !popover.querySelector('.word-popover__proper-badge')) {
               const badge = document.createElement('span');
@@ -441,9 +464,9 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
               patchedLayout = true;
             }
           }
-          if (!hadGloss && activeWordData.shortGloss && nextAlts.length === 0) {
+          if (!hadQuickAlts && !hadGloss && activeWordData.shortGloss) {
             const bodyEl = popover.querySelector('.word-popover__body');
-            if (bodyEl && !bodyEl.querySelector('.word-popover__gloss')) {
+            if (bodyEl && !bodyEl.querySelector('.word-popover__gloss') && !bodyEl.querySelector('.word-popover__alt')) {
               const glossEl = document.createElement('div');
               glossEl.className = 'word-popover__gloss';
               glossEl.textContent = activeWordData.shortGloss;

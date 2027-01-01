@@ -109,6 +109,10 @@ CURATED_MULTI: Dict[str, Tuple[str, List[str]]] = {
     "remembered": ("вспомнил", ["помнил", "запомнил"]),
     "remark": ("замечание", ["заметить", "отметить", "высказаться"]),
     "remarked": ("заметил", ["отметил", "высказался"]),
+    "pennies": ("пенсы", ["пенни", "гроши", "мелкие монеты"]),
+    "penny": ("пенни", ["цент", "грош", "мелкая монета"]),
+    "parsimony": ("скупость", ["бережливость", "прижимистость"]),
+    "mendicancy": ("нищенство", ["попрошайничество", "бедность"]),
     "gloom": ("мрак", ["уныние", "сумрак", "темнота"]),
     "darkness": ("темнота", ["тьма", "мрак", "сумерки"]),
     "frightened": ("испуганный", ["напуганный", "испугал"]),
@@ -523,8 +527,11 @@ def extract_mueller_homonyms(body: str, relaxed: bool = False) -> List[List[List
     if current_pos:
         homonyms[-1].append(current_pos)
     res = [h for h in homonyms if h]
-    if not res and not relaxed:
-        return extract_mueller_homonyms(body, relaxed=True)
+    total_glosses = sum(len(sec) for h in res for sec in h)
+    if total_glosses < 2 and not relaxed:
+        relaxed_res = extract_mueller_homonyms(body, relaxed=True)
+        if sum(len(sec) for h in relaxed_res for sec in h) > total_glosses:
+            return relaxed_res
     return res
 
 
@@ -665,7 +672,7 @@ async def fetch_word_lists(client: httpx.AsyncClient, cache_dir: pathlib.Path) -
 
 
 def compose_entry_value(main: str, alts: List[str], ipa: str) -> str:
-    """Compact pipe-delimited value: 'main|alt1, alt2, alt3|/ipa/' (max ~56 chars text)."""
+    """Compact pipe-delimited value: 'main|alt1, alt2, alt3|/ipa/' (always fits 1st alt cleanly!)."""
     main_clean = main.replace("|", "").strip()
     if not main_clean:
         return ""
@@ -681,7 +688,9 @@ def compose_entry_value(main: str, alts: List[str], ipa: str) -> str:
             continue
         if len(kept_alts) >= 3:
             break
-        if total_len + len(a_clean) + 2 > 56:
+        # Always allow at least 1 crisp alt up to 74 chars total, then keep 2nd/3rd compact <= 60 chars
+        max_budget = 74 if len(kept_alts) == 0 else 60
+        if total_len + len(a_clean) + 2 > max_budget:
             continue
         seen.add(norm)
         kept_alts.append(a_clean)
@@ -789,19 +798,19 @@ def enrich_word_entry(
             primary = ordered_glosses[0]
             ordered_glosses = ordered_glosses[1:]
 
-        seen_stems = {primary[:6].lower().replace("ё", "е")} if primary else set()
+        seen_stems = {primary[:8].lower().replace("ё", "е")} if primary else set()
         for a in alts:
-            seen_stems.add(a[:6].lower().replace("ё", "е"))
+            seen_stems.add(a[:8].lower().replace("ё", "е"))
         for g in ordered_glosses:
             if len(alts) >= 4:
                 break
             g_norm = g.lower().replace("ё", "е")
             if g_norm == primary.lower().replace("ё", "е") or g_norm in [a.lower().replace("ё", "е") for a in alts]:
                 continue
-            if len(g_norm) >= 5 and g_norm[:6] in seen_stems:
+            if len(g_norm) >= 8 and g_norm[:8] in seen_stems:
                 continue
             alts.append(g)
-            seen_stems.add(g_norm[:6])
+            seen_stems.add(g_norm[:8])
 
     if not primary:
         return ""
@@ -910,17 +919,49 @@ async def build_dictionary(
     ipa_count = 0
     dropped_empty = 0
 
+    def resolve_ipa_for_word(w: str, m7_body: str, base_lemma: Optional[str]) -> str:
+        ipa = ipa_us.get(w) or ipa_uk.get(w) or ""
+        if ipa:
+            return ipa
+        # Extract Mueller [IPA] transcription if present
+        if m7_body:
+            m_tr = re.search(r"\[([^\]]{2,32})\]", m7_body[:140])
+            if m_tr:
+                raw_m = m_tr.group(1).replace("↗", "ˈ").replace("↘", "ˌ").replace("ɜ", "ə").strip()
+                if raw_m and not re.search(r"[а-яА-ЯёЁ\s,;]", raw_m):
+                    return clean_ipa(raw_m)
+        # Derive phonological IPA from base lemma if inflected
+        if base_lemma:
+            base_ipa = ipa_us.get(base_lemma) or ipa_uk.get(base_lemma) or ""
+            if base_ipa:
+                core = base_ipa.strip("/")
+                if w.endswith("s") and (not base_lemma.endswith("s") or w == base_lemma + "es"):
+                    if re.search(r"(?:tʃ|dʒ|[szʃʒ])$", core):
+                        return f"/{core}ɪz/"
+                    if re.search(r"[ptkfθ]$", core):
+                        return f"/{core}s/"
+                    return f"/{core}z/"
+                if w.endswith("ed") and not base_lemma.endswith("ed"):
+                    if re.search(r"[td]$", core):
+                        return f"/{core}ɪd/"
+                    if re.search(r"(?:tʃ|[pkfθsʃ])$", core):
+                        return f"/{core}t/"
+                    return f"/{core}d/"
+                if w.endswith("ing") and not base_lemma.endswith("ing"):
+                    return f"/{core}ɪŋ/"
+                if w.endswith("ly") and not base_lemma.endswith("ly"):
+                    return f"/{core}i/" if core.endswith("l") else f"/{core}li/"
+                return base_ipa
+        return ""
+
     for w in ordered:
         anchor = existing_anchors.get(w, "")
         morph_ru = morph_glosses.get(w, "")
         m7_body = m7_lower.get(w, "")
-        lemma_body = ""
-        if not m7_body:
-            base_lemma = find_lemma_in_m7(w, m7_lower, irreg_map)
-            if base_lemma:
-                lemma_body = m7_lower.get(base_lemma, "")
+        base_lemma = None if m7_body else find_lemma_in_m7(w, m7_lower, irreg_map)
+        lemma_body = m7_lower.get(base_lemma, "") if base_lemma else ""
 
-        ipa = ipa_us.get(w) or ipa_uk.get(w) or ""
+        ipa = resolve_ipa_for_word(w, m7_body, base_lemma)
         val = enrich_word_entry(w, anchor, morph_ru, m7_body, lemma_body, ipa)
         if not val:
             dropped_empty += 1
@@ -932,22 +973,15 @@ async def build_dictionary(
         if len(parts) >= 3 and parts[2].strip():
             ipa_count += 1
 
-    # Fill remaining slots up to target_count: first multi-meaning literary Mueller 7 words, then remaining clean Mueller words!
-    single_meaning_overflow: List[Tuple[str, str]] = []
+    # Fill remaining slots up to target_count strictly with rich multi-meaning literary Mueller 7 words!
     for w in extra_m7:
         if len(final_dict) >= target_count:
             break
         if w in final_dict:
             continue
-        ipa = ipa_us.get(w) or ipa_uk.get(w) or ""
-        if not ipa:
-            # Extract clean Mueller [IPA] transcription if present
-            m_tr = re.search(r"\[([^\]]{2,32})\]", m7_lower.get(w, "")[:120])
-            if m_tr:
-                raw_m = m_tr.group(1).replace("↗", "ˈ").replace("↘", "ˌ").replace("ɜ", "ə").strip()
-                if raw_m and not re.search(r"[а-яА-ЯёЁ\s,;]", raw_m):
-                    ipa = clean_ipa(raw_m)
-        val = enrich_word_entry(w, "", "", m7_lower.get(w, ""), "", ipa)
+        m7_body = m7_lower.get(w, "")
+        ipa = resolve_ipa_for_word(w, m7_body, None)
+        val = enrich_word_entry(w, "", "", m7_body, "", ipa)
         if not val:
             continue
         parts = val.split("|")
@@ -956,18 +990,6 @@ async def build_dictionary(
             multi_count += 1
             if len(parts) >= 3 and parts[2].strip():
                 ipa_count += 1
-        else:
-            single_meaning_overflow.append((w, val))
-
-    for w, val in single_meaning_overflow:
-        if len(final_dict) >= target_count:
-            break
-        if w in final_dict:
-            continue
-        final_dict[w] = val
-        parts = val.split("|")
-        if len(parts) >= 3 and parts[2].strip():
-            ipa_count += 1
 
     sorted_dict = {k: final_dict[k] for k in sorted(final_dict.keys())}
     elapsed = time.time() - t0

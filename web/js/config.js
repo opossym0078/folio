@@ -62,6 +62,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   highlightSavedWords: true,
   autoSpeak: true,
   accent: 'us',
+  voiceQuality: 'instant',
   speechRate: 0.95,
   speechVolume: 1.0,
   serverUrl: '',
