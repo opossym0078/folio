@@ -141,7 +141,6 @@ function cancelPopoverAnim() {
 
 function shouldAnimatePopover(popover) {
   if (!popover || typeof popover.animate !== 'function') return false;
-  if (document.documentElement.classList.contains('theme-switching')) return false;
   try {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
   } catch {

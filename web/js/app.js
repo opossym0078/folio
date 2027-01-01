@@ -563,7 +563,7 @@ function absorbTooltipText(el) {
   return (el.dataset.tip || '').trim();
 }
 
-function hideThemedTooltip() {
+export function hideThemedTooltip() {
   if (tipTimer) {
     window.clearTimeout(tipTimer);
     tipTimer = null;
@@ -655,6 +655,12 @@ function initThemedTooltips() {
       if (tipTarget) hideThemedTooltip();
       return;
     }
+    // Dock audio button opens the dedicated hover volume popover instead of a plain tooltip
+    if (target.id === 'btn-reader-audio') {
+      absorbTooltipText(target);
+      hideThemedTooltip();
+      return;
+    }
     scheduleThemedTooltip(target);
   });
 
@@ -693,7 +699,6 @@ function initThemedTooltips() {
 
 export function applySettingsToDocument(settings = getSettings()) {
   const root = document.documentElement;
-  const prevTheme = root.getAttribute('data-theme');
   const themeObj = resolveThemeObj(settings.theme || DEFAULT_SETTINGS.theme);
   const fontObj = resolveFontObj(settings.fontFamily || DEFAULT_SETTINGS.fontFamily);
   const fontSize = clampNumber(settings.fontSize, 14, 28, DEFAULT_SETTINGS.fontSize);
@@ -703,11 +708,6 @@ export function applySettingsToDocument(settings = getSettings()) {
   const paperTexture = PAPER_TEXTURES.some((t) => t.id === settings.paperTexture)
     ? settings.paperTexture
     : (DEFAULT_SETTINGS.paperTexture || 'parchment');
-
-  const themeChanged = Boolean(prevTheme && prevTheme !== themeObj.id);
-  if (themeChanged) {
-    root.classList.add('theme-switching');
-  }
 
   root.setAttribute('data-theme', themeObj.id);
   root.style.colorScheme = themeObj.isDark ? 'dark' : 'light';
@@ -723,13 +723,6 @@ export function applySettingsToDocument(settings = getSettings()) {
   const metaTheme = document.getElementById('meta-theme-color');
   if (metaTheme) {
     metaTheme.setAttribute('content', themeObj.themeColor);
-  }
-
-  if (themeChanged) {
-    void root.offsetHeight;
-    window.requestAnimationFrame(() => {
-      root.classList.remove('theme-switching');
-    });
   }
 }
 

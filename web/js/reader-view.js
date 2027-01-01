@@ -26,7 +26,7 @@ import {
   closeWordPopover,
   closeAllWordOverlays,
 } from './word-ui.js';
-import { showToast, openSettingsModal } from './app.js';
+import { showToast, openSettingsModal, hideThemedTooltip } from './app.js';
 
 const WORD_TOKEN_RE = /([A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’][A-Za-z]+)*(?:-[A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’][A-Za-z]+)*)*)/g;
 const ABBREV_RE = /\b(?:Mr|Mrs|Ms|Dr|Prof|St|Sr|Jr|vs|etc|e\.g|i\.e|No|Fig|Ch|Vol)\.$/i;
@@ -46,6 +46,8 @@ let savedWordSet = new Set();
 let tocOpen = false;
 let tocTab = 'toc';
 let aaPopoverOpen = false;
+let volumePopoverOpen = false;
+let volumeHoverTimer = null;
 let focusMode = false;
 let paraTranslations = new Map();
 let chapterWordOffsets = [];
@@ -169,6 +171,7 @@ export function closeReaderView() {
 
   setFocusMode(false, { skipRecalc: true });
   closeAaPopover();
+  closeVolumePopover();
   exitFullscreenCleanly();
 
   stopSpeech();
@@ -262,9 +265,9 @@ function renderReaderShell() {
               <span class="reader-tool-btn__label">${readingMode === 'paginated' ? 'Книга' : 'Лента'}</span>
             </button>
 
-            <button type="button" class="reader-tool-btn ${settings.autoSpeak ? '' : 'is-muted'}" id="btn-reader-autospeak"
-              title="${settings.autoSpeak ? 'Авто-озвучка включена (нажмите, чтобы выключить)' : 'Авто-озвучка выключена (нажмите, чтобы включить)'}"
-              aria-label="Авто-озвучка">
+            <button type="button" class="reader-tool-btn ${settings.autoSpeak ? '' : 'is-muted'}" id="btn-reader-audio"
+              title="Озвучка слов (клик — вкл/выкл)"
+              aria-label="Озвучка слов">
               ${settings.autoSpeak ? iconSpeakerOn() : iconSpeakerOff()}
             </button>
 
@@ -323,15 +326,30 @@ function bindToolbarEvents(container) {
     saveSettings({ readingMode: nextMode });
   });
 
-  container.querySelector('#btn-reader-autospeak')?.addEventListener('click', () => {
+  const audioBtn = container.querySelector('#btn-reader-audio');
+  audioBtn?.addEventListener('click', () => {
     const s = getSettings();
     const next = !s.autoSpeak;
     saveSettings({ autoSpeak: next });
+    if (volumePopoverOpen) {
+      syncVolumePopoverStatus(next);
+    }
     showToast(next ? 'Авто-озвучка слов включена' : 'Авто-озвучка слов выключена', 'info');
+  });
+
+  audioBtn?.addEventListener('pointerenter', (e) => {
+    if (e.pointerType === 'touch') return;
+    openVolumePopover();
+  });
+
+  audioBtn?.addEventListener('pointerleave', (e) => {
+    if (e.pointerType === 'touch') return;
+    scheduleCloseVolumePopover(200);
   });
 
   container.querySelector('#btn-reader-aa')?.addEventListener('click', (e) => {
     e.stopPropagation();
+    closeVolumePopover();
     toggleAaPopover();
   });
 
@@ -375,13 +393,129 @@ function showFocusDockPeek() {
 
 function scheduleHideFocusDockPeek() {
   clearDockPeekTimer();
-  if (!focusMode || aaPopoverOpen) return;
+  if (!focusMode || aaPopoverOpen || volumePopoverOpen) return;
   dockPeekTimer = window.setTimeout(() => {
     dockPeekTimer = null;
-    if (focusMode && !aaPopoverOpen) {
+    if (focusMode && !aaPopoverOpen && !volumePopoverOpen) {
       document.body.classList.remove('is-dock-peek');
     }
   }, 350);
+}
+
+/* =========================================================================
+ * Hover Volume Popover (`#reader-volume-popover`) on `#btn-reader-audio`
+ * ========================================================================= */
+
+function clearVolumeHoverTimer() {
+  if (volumeHoverTimer) {
+    window.clearTimeout(volumeHoverTimer);
+    volumeHoverTimer = null;
+  }
+}
+
+function scheduleCloseVolumePopover(delay = 200) {
+  clearVolumeHoverTimer();
+  volumeHoverTimer = window.setTimeout(() => {
+    volumeHoverTimer = null;
+    closeVolumePopover();
+  }, delay);
+}
+
+function openVolumePopover() {
+  clearVolumeHoverTimer();
+  const pop = document.getElementById('reader-volume-popover');
+  const btn = document.getElementById('btn-reader-audio');
+  if (!pop || !btn) return;
+
+  hideThemedTooltip();
+  if (aaPopoverOpen) closeAaPopover();
+
+  const s = getSettings();
+  const volPct = Math.round(
+    Math.max(0, Math.min(1, Number.isFinite(Number(s.speechVolume)) ? Number(s.speechVolume) : 1)) * 100
+  );
+  const accent = s.accent === 'uk' ? 'uk' : 'us';
+
+  pop.innerHTML = `
+    <div class="vol-pop__header">
+      <span class="vol-pop__title">Озвучка слов</span>
+      <span class="vol-pop__status ${s.autoSpeak ? 'is-on' : ''}" id="vol-pop-status">${s.autoSpeak ? 'Вкл' : 'Выкл'}</span>
+    </div>
+    <div class="vol-pop__row">
+      <label class="vol-pop__label" for="vol-pop-slider">Громкость</label>
+      <span class="vol-pop__val" id="vol-pop-val">${volPct}%</span>
+    </div>
+    <input id="vol-pop-slider" class="setting-slider vol-pop__slider" type="range" min="0" max="100" step="5" value="${volPct}" aria-label="Громкость озвучки">
+    <div class="vol-pop__accents" role="radiogroup" aria-label="Акцент озвучки">
+      <button type="button" class="vol-pop__accent-btn ${accent === 'us' ? 'is-active' : ''}" data-vol-accent="us">US</button>
+      <button type="button" class="vol-pop__accent-btn ${accent === 'uk' ? 'is-active' : ''}" data-vol-accent="uk">UK</button>
+    </div>
+  `;
+
+  pop.hidden = false;
+  volumePopoverOpen = true;
+
+  const rect = btn.getBoundingClientRect();
+  const pw = pop.offsetWidth || 224;
+  const left = Math.max(12, Math.min(rect.left + rect.width / 2 - pw / 2, window.innerWidth - pw - 12));
+  const bottom = Math.max(12, window.innerHeight - rect.top + 10);
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.bottom = `${Math.round(bottom)}px`;
+
+  const slider = pop.querySelector('#vol-pop-slider');
+  const valEl = pop.querySelector('#vol-pop-val');
+  slider?.addEventListener('input', (e) => {
+    e.stopPropagation();
+    const pct = Math.max(0, Math.min(100, Math.round(Number(slider.value))));
+    if (valEl) valEl.textContent = `${pct}%`;
+    saveSettings({ speechVolume: pct / 100 });
+  });
+
+  pop.onclick = (e) => {
+    e.stopPropagation();
+    const accBtn = e.target.closest('[data-vol-accent]');
+    if (accBtn) {
+      const nextAccent = accBtn.dataset.volAccent === 'uk' ? 'uk' : 'us';
+      saveSettings({ accent: nextAccent });
+      pop.querySelectorAll('[data-vol-accent]').forEach((b) =>
+        b.classList.toggle('is-active', b === accBtn)
+      );
+    }
+  };
+
+  pop.onpointerenter = () => {
+    clearVolumeHoverTimer();
+    if (focusMode) showFocusDockPeek();
+  };
+
+  pop.onpointerleave = (e) => {
+    if (e.pointerType === 'touch') return;
+    scheduleCloseVolumePopover(200);
+  };
+}
+
+function syncVolumePopoverStatus(enabled) {
+  const statusEl = document.getElementById('vol-pop-status');
+  if (statusEl) {
+    statusEl.classList.toggle('is-on', Boolean(enabled));
+    statusEl.textContent = enabled ? 'Вкл' : 'Выкл';
+  }
+}
+
+function closeVolumePopover() {
+  clearVolumeHoverTimer();
+  volumePopoverOpen = false;
+  const pop = document.getElementById('reader-volume-popover');
+  if (pop) {
+    pop.hidden = true;
+    pop.innerHTML = '';
+    pop.onpointerenter = null;
+    pop.onpointerleave = null;
+    pop.onclick = null;
+  }
+  if (focusMode) {
+    scheduleHideFocusDockPeek();
+  }
 }
 
 /* =========================================================================
@@ -641,6 +775,7 @@ function setFocusMode(enabled, { skipRecalc = false } = {}) {
 
   if (focusMode) {
     closeAaPopover();
+    closeVolumePopover();
   }
 
   if (!skipRecalc && active && readingMode === 'paginated') {
@@ -1943,13 +2078,13 @@ function handleSettingsChanged(e) {
   const shell = document.getElementById('reader-shell');
   shell?.classList.toggle('reader-show-saved', Boolean(settings.highlightSavedWords));
 
-  const speakBtn = document.getElementById('btn-reader-autospeak');
+  const speakBtn = document.getElementById('btn-reader-audio');
   if (speakBtn) {
     speakBtn.classList.toggle('is-muted', !settings.autoSpeak);
-    speakBtn.title = settings.autoSpeak
-      ? 'Авто-озвучка включена (нажмите, чтобы выключить)'
-      : 'Авто-озвучка выключена (нажмите, чтобы включить)';
     speakBtn.innerHTML = settings.autoSpeak ? iconSpeakerOn() : iconSpeakerOff();
+  }
+  if (volumePopoverOpen) {
+    syncVolumePopoverStatus(settings.autoSpeak);
   }
 
   const desiredMode = settings.readingMode === 'paginated' ? 'paginated' : 'scroll';
@@ -2043,6 +2178,11 @@ function handleKeyDown(e) {
       closeAaPopover();
       return;
     }
+    if (volumePopoverOpen) {
+      e.preventDefault();
+      closeVolumePopover();
+      return;
+    }
     if (tocOpen) {
       e.preventDefault();
       closeTocDrawer();
@@ -2113,6 +2253,14 @@ function handleDocumentMouseDown(e) {
     const aaBtn = document.getElementById('btn-reader-aa');
     if (pop && !pop.contains(e.target) && (!aaBtn || !aaBtn.contains(e.target))) {
       closeAaPopover();
+    }
+  }
+
+  if (volumePopoverOpen) {
+    const vpop = document.getElementById('reader-volume-popover');
+    const audioBtn = document.getElementById('btn-reader-audio');
+    if (vpop && !vpop.contains(e.target) && (!audioBtn || !audioBtn.contains(e.target))) {
+      closeVolumePopover();
     }
   }
 }

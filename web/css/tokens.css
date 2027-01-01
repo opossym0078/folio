@@ -3,15 +3,6 @@
    Aesthetic: Warm Bookish Paper (Apple Books & 2Books inspired)
    ========================================================================== */
 
-/* Disable transitions during instant theme swap to prevent frame drops */
-html.theme-switching,
-html.theme-switching *,
-html.theme-switching *::before,
-html.theme-switching *::after {
-  transition: none !important;
-  animation: none !important;
-}
-
 :root,
 :root[data-theme="paper"] {
   /* Typography stacks (clean geometric Onest UI + 7 literary book options) */
@@ -456,6 +447,7 @@ body {
   font-size: 15px;
   line-height: 1.55;
   overflow-x: hidden;
+  transition: background-color 220ms ease, color 220ms ease;
 }
 
 body:not(.is-reading) {

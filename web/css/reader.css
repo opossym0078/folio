@@ -34,7 +34,8 @@ body.is-fullscreen {
   border-top: 1px solid var(--border);
   box-shadow: 0 -6px 24px rgba(36, 30, 24, 0.06);
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  transition: transform 260ms var(--ease-out-expo), opacity 200ms ease;
+  transition: transform 260ms var(--ease-out-expo), opacity 200ms ease,
+              background-color 220ms ease, color 220ms ease, border-color 220ms ease;
 }
 
 [data-theme="dusk"] .reader-toolbar,
@@ -318,6 +319,7 @@ body.is-focus .reader-stage {
 }
 
 body.is-focus .reader-stage--paginated {
+  padding: 12px 18px 14px;
   height: 100vh;
   height: 100dvh;
   max-height: 100vh;
@@ -374,10 +376,114 @@ body.is-focus .reader-stage--paginated {
   flex-direction: column;
   gap: 14px;
   transform-origin: bottom right;
+  transition: background-color 220ms ease, color 220ms ease, border-color 220ms ease;
 }
 
 .reader-aa-popover:not([hidden]) {
   animation: folioPopIn 210ms var(--ease-out-expo);
+}
+
+/* Compact Hover Volume Popover (#reader-volume-popover) */
+.reader-volume-popover {
+  position: fixed;
+  z-index: var(--z-popover);
+  width: 224px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transform-origin: bottom center;
+  transition: background-color 220ms ease, color 220ms ease, border-color 220ms ease;
+}
+
+.reader-volume-popover:not([hidden]) {
+  animation: folioPopIn 180ms var(--ease-out-expo);
+}
+
+.vol-pop__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vol-pop__title {
+  font-family: var(--font-heading);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.vol-pop__status {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
+}
+
+.vol-pop__status.is-on {
+  background: var(--sage-soft);
+  color: var(--sage);
+}
+
+.vol-pop__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vol-pop__label {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.vol-pop__val {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.vol-pop__slider {
+  width: 100%;
+  margin: 0;
+}
+
+.vol-pop__accents {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.vol-pop__accent-btn {
+  padding: 5px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  text-align: center;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.vol-pop__accent-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.vol-pop__accent-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .aa-popover__header {
@@ -586,9 +692,12 @@ body.is-focus .reader-stage--paginated {
   line-height: var(--reader-line-height);
   color: var(--ink);
   font-optical-sizing: auto;
+  font-feature-settings: "kern" 1, "liga" 1;
+  font-kerning: normal;
   text-rendering: optimizeLegibility;
   overflow-wrap: break-word;
   hyphens: none;
+  transition: background-color 220ms ease, color 220ms ease, border-color 220ms ease;
 }
 
 /* --------------------------------------------------------------------------
@@ -680,12 +789,29 @@ html[data-theme="night"][data-texture="parchment"] .reader-stage:not(.reader-sta
   opacity: 0.045;
 }
 
-/* Chapter Heading */
+/* Fine-Press Book Chapter Opener */
 .reader-chapter-header {
-  margin-bottom: 2em;
-  padding-bottom: 1.25em;
-  border-bottom: 1px solid var(--border);
+  position: relative;
+  margin-bottom: 1.5em;
+  padding: 0.4em 0 1.3em;
   text-align: center;
+}
+
+.reader-chapter-header::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 0.25em;
+  transform: translateX(-50%);
+  width: 56px;
+  height: 1.5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 55%, var(--border-strong)) 50%,
+    transparent 100%
+  );
 }
 
 .reader-chapter-eyebrow {
@@ -700,17 +826,18 @@ html[data-theme="night"][data-texture="parchment"] .reader-stage:not(.reader-sta
 
 .reader-chapter-title {
   font-family: var(--reader-font);
-  font-size: clamp(24px, 3vw, 32px);
-  font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.015em;
+  font-size: clamp(1.35em, 1.55em, 1.95em);
+  font-weight: 500;
+  line-height: 1.28;
+  letter-spacing: -0.012em;
+  text-wrap: balance;
   color: var(--ink);
 }
 
 /* Paragraphs, Headings & Quotes */
 .reader-para-wrap {
   position: relative;
-  margin-bottom: 1.15em;
+  margin-bottom: 1.05em;
 }
 
 .reader-para {
@@ -732,21 +859,23 @@ html[data-align="justify"] .reader-para {
 
 .reader-heading {
   font-family: var(--reader-font);
-  font-size: 1.28em;
+  font-size: 1.18em;
   font-weight: 600;
-  line-height: 1.35;
-  margin-top: 1.8em;
-  margin-bottom: 0.7em;
+  line-height: 1.32;
+  letter-spacing: -0.01em;
+  margin: 1.5em 0 0.7em;
+  text-wrap: balance;
   color: var(--ink);
   break-after: avoid;
 }
 
 .reader-quote {
-  margin: 1.35em 0;
-  padding: 0.9em 1.25em;
-  border-left: 3px solid var(--accent);
-  background: var(--surface-tinted);
+  margin: 1.25em 0 1.25em 0.4em;
+  padding: 0.75em 1.2em;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 68%, var(--border-strong));
+  background: color-mix(in srgb, var(--surface-tinted) 65%, transparent);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  font-family: var(--reader-font);
   font-style: italic;
   color: var(--ink-secondary);
 }
@@ -953,15 +1082,16 @@ html[data-align="justify"] .reader-para {
     0 12px 32px rgba(20, 16, 12, 0.12),
     0 2px 8px rgba(20, 16, 12, 0.07),
     inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition: background-color 220ms ease, border-color 220ms ease;
 }
 
-/* Subtle hardcover center binding seam */
+/* Hardcover center binding seam — tracks dynamic left/right stack widths to 0.00px */
 .book-hardcover::before {
   content: '';
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 50%;
+  left: calc(50% + (var(--stack-left-w, 0px) - var(--stack-right-w, 0px)) / 2);
   transform: translateX(-50%);
   width: 24px;
   pointer-events: none;
@@ -975,6 +1105,7 @@ html[data-align="justify"] .reader-para {
   );
   border-radius: 4px;
   z-index: 0;
+  transition: left 220ms var(--ease-out-expo);
 }
 
 [data-theme="dusk"] .book-hardcover,
@@ -1058,6 +1189,7 @@ html[data-align="justify"] .reader-para {
   padding: 36px 42px calc(28px + var(--reader-size, 19px) * 1.05);
   box-sizing: border-box;
   scrollbar-width: none;
+  transition: background-color 220ms ease, color 220ms ease, border-color 220ms ease;
 }
 
 /* Strict Inner Content-Box Clip Mask (prevents off-screen columns bleeding into margins) */
@@ -1164,30 +1296,34 @@ html[data-theme="night"][data-texture="parchment"] .reader-paginated-viewport::b
 }
 
 .reader-body--paginated .reader-chapter-header {
-  margin-bottom: 1.4em;
-  padding-bottom: 0.9em;
+  margin-bottom: 1.25em;
+  padding: 0.25em 0 1.05em;
 }
 
 .reader-body--paginated .reader-para-wrap {
   padding-left: 28px;
-  margin-bottom: 0.95em;
+  margin-bottom: 0.88em;
 }
 
-/* Centered In-Page Page Numbers (proportionally scaled to book text size) */
+/* Vertically Centered In-Page Page Numbers (proportionally scaled to book text size) */
 .book-page-numbers {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 12px;
+  bottom: 0;
+  height: calc(28px + var(--reader-size, 19px) * 1.05);
   display: grid;
   grid-template-columns: 1fr 1fr;
+  align-items: center;
   pointer-events: none;
   z-index: 8;
 }
 
 .reader-paginated-viewport:not(.is-two-col) .book-page-numbers {
   grid-template-columns: 1fr;
-  bottom: 10px;
+  bottom: 0;
+  height: 36px;
+  align-items: center;
 }
 
 .book-page-num {
@@ -1238,7 +1374,8 @@ html[data-theme="night"][data-texture="parchment"] .reader-paginated-viewport::b
 }
 
 @media (max-width: 859px) {
-  .reader-stage--paginated {
+  .reader-stage--paginated,
+  body.is-focus .reader-stage--paginated {
     padding: 0;
   }
 
