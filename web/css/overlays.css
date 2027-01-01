@@ -150,6 +150,22 @@
   font-weight: 600;
 }
 
+.word-popover__proper-badge {
+  display: inline-block;
+  margin: 0 14px 6px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.word-popover__exp-sub .word-popover__proper-badge {
+  margin: 0;
+}
+
 .word-popover__body {
   padding: 4px 14px 12px;
   cursor: pointer;
@@ -172,6 +188,13 @@
   font-size: 12.5px;
   color: var(--ink-muted);
   line-height: 1.4;
+}
+
+.word-popover__gloss {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+  margin-top: 4px;
 }
 
 .word-popover__sentence {
@@ -494,6 +517,10 @@
   z-index: var(--z-modal-backdrop);
 }
 
+.modal-backdrop--dialog {
+  z-index: 910;
+}
+
 /* Detailed Word Drawer (Desktop Right Slide-Over -> Mobile Bottom Sheet) */
 .word-drawer {
   position: fixed;
@@ -701,6 +728,16 @@
   opacity: 0.72;
   margin-left: 3px;
   font-variant-numeric: tabular-nums;
+}
+
+.drawer-tab__dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sage);
+  margin-left: 4px;
+  vertical-align: middle;
 }
 
 /* Drawer Scrollable Body */
@@ -2338,12 +2375,16 @@ details.secondary-verb-details[open] > summary::after {
   margin-bottom: 0;
 }
 
-/* 3-Column Compact Sliders Row on Desktop */
+/* 3-Column & 2-Column Compact Sliders Rows on Desktop */
 .settings-sliders-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   margin-top: 6px;
+}
+
+.settings-sliders-grid--2col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .settings-sliders-grid .setting-row--stack {
@@ -2380,16 +2421,34 @@ details.secondary-verb-details[open] > summary::after {
   border-color: #DFD4C2;
 }
 
+.settings-live-preview--white {
+  background: #FFFFFF;
+  color: #1B1D21;
+  border-color: #D8DCE3;
+}
+
 .settings-live-preview--sepia {
   background: #F3EAD8;
   color: #3B2E22;
   border-color: #D5C3A5;
 }
 
+.settings-live-preview--sage {
+  background: #ECF2EB;
+  color: #203025;
+  border-color: #C4D6C2;
+}
+
+.settings-live-preview--dusk {
+  background: #22262E;
+  color: #E3DED4;
+  border-color: #39404F;
+}
+
 .settings-live-preview--night {
-  background: #16191F;
-  color: #E6DFD3;
-  border-color: #2C3240;
+  background: #111317;
+  color: #DDD6CA;
+  border-color: #262B36;
 }
 
 .settings-live-preview__label {
@@ -2487,22 +2546,23 @@ details.secondary-verb-details[open] > summary::after {
   color: var(--accent);
 }
 
-/* Theme Swatches */
+/* Theme Swatches (6 Compact Curated Reading Themes) */
 .theme-swatches {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 7px;
 }
 
 .theme-swatch {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 8px;
-  border-radius: var(--radius-md);
+  gap: 4px;
+  padding: 6px 4px;
+  border-radius: var(--radius-sm);
   border: 2px solid var(--border);
   background: var(--surface);
+  min-width: 0;
   transition: border-color 140ms ease, transform 120ms ease, box-shadow 150ms ease;
 }
 
@@ -2522,13 +2582,13 @@ details.secondary-verb-details[open] > summary::after {
 
 .theme-swatch__preview {
   width: 100%;
-  height: 34px;
-  border-radius: var(--radius-xs);
+  height: 28px;
+  border-radius: 5px;
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: var(--font-literata);
-  font-size: 16px;
+  font-size: 13.5px;
   font-weight: 600;
   border: 1px solid rgba(0, 0, 0, 0.08);
 }
@@ -2538,21 +2598,42 @@ details.secondary-verb-details[open] > summary::after {
   color: #241E18;
 }
 
+.theme-swatch--white .theme-swatch__preview {
+  background: #FFFFFF;
+  color: #1B1D21;
+  border-color: #D8DCE3;
+}
+
 .theme-swatch--sepia .theme-swatch__preview {
   background: #F3EAD8;
   color: #3B2E22;
 }
 
+.theme-swatch--sage .theme-swatch__preview {
+  background: #ECF2EB;
+  color: #203025;
+}
+
+.theme-swatch--dusk .theme-swatch__preview {
+  background: #22262E;
+  color: #E3DED4;
+  border-color: #39404F;
+}
+
 .theme-swatch--night .theme-swatch__preview {
-  background: #16191F;
-  color: #E6DFD3;
-  border-color: #2C3240;
+  background: #111317;
+  color: #DDD6CA;
+  border-color: #262B36;
 }
 
 .theme-swatch__name {
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 /* Font Family / Mode / Accent Segmented Pills */
@@ -2563,11 +2644,10 @@ details.secondary-verb-details[open] > summary::after {
   gap: 6px;
 }
 
-.segment-btn,
-.font-pill {
+.segment-btn {
   flex: 1;
   min-width: 90px;
-  padding: 8px 12px;
+  padding: 7px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg);
@@ -2575,6 +2655,21 @@ details.secondary-verb-details[open] > summary::after {
   font-weight: 500;
   color: var(--ink-secondary);
   text-align: center;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease, box-shadow 150ms ease;
+}
+
+.font-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  text-align: center;
+  white-space: nowrap;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease, box-shadow 150ms ease;
 }
 
@@ -2767,6 +2862,228 @@ details.secondary-verb-details[open] > summary::after {
 }
 
 /* --------------------------------------------------------------------------
+   7b. Custom Themed Context Menu (.context-menu) & Dialog Modals (.dialog-modal)
+   -------------------------------------------------------------------------- */
+
+.context-menu {
+  position: fixed;
+  z-index: 950;
+  min-width: 215px;
+  max-width: 270px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.context-menu:not([hidden]) {
+  animation: folioPopIn 160ms var(--ease-out-expo);
+}
+
+.context-menu__header {
+  padding: 5px 10px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.context-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  text-align: left;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.context-menu__item:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.context-menu__item--danger {
+  color: var(--danger);
+}
+
+.context-menu__item--danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.context-menu__icon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.context-menu__label {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.context-menu__kbd {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+  padding-left: 8px;
+}
+
+.context-menu__sep {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 4px 6px;
+}
+
+/* Themed Confirm & Book-Edit Dialog Modals */
+.dialog-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 920;
+  width: min(460px, calc(100vw - 24px));
+  max-height: 90dvh;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dialog-modal:not([hidden]) {
+  animation: folioModalIn 210ms var(--ease-out-expo);
+}
+
+.dialog-modal__header {
+  padding: 15px 18px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.dialog-modal__title {
+  font-family: var(--font-literata);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.dialog-modal__body {
+  padding: 16px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+.dialog-modal__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+
+/* Book Edit Cover Preview & Cloth Swatches */
+.book-edit-cover-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.book-edit-preview {
+  width: 82px;
+  flex-shrink: 0;
+}
+
+.book-edit-preview .book-cover {
+  padding: 10px 8px 10px 13px;
+}
+
+.book-edit-preview .book-cover__title {
+  font-size: 11px;
+  -webkit-line-clamp: 3;
+}
+
+.book-edit-preview .book-cover__author {
+  font-size: 9.5px;
+}
+
+.book-edit-cover-controls {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.book-edit-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cover-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cover-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+  transition: transform 130ms ease, border-color 130ms ease, box-shadow 130ms ease;
+}
+
+.cover-swatch:hover {
+  transform: scale(1.08);
+}
+
+.cover-swatch.is-active {
+  border-color: var(--ink);
+  transform: scale(1.1);
+  box-shadow: 0 0 0 2px var(--surface-elevated), 0 0 0 4px var(--accent-soft);
+}
+
+/* --------------------------------------------------------------------------
    8. Mobile Bottom Sheet & Responsive Overlays (<= 768px)
    -------------------------------------------------------------------------- */
 
@@ -2903,7 +3220,12 @@ details.secondary-verb-details[open] > summary::after {
     padding: 16px 16px 24px;
   }
 
+  .theme-swatches {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
   .settings-sliders-grid,
+  .settings-sliders-grid--2col,
   .settings-ai-grid {
     grid-template-columns: 1fr;
     gap: 10px;

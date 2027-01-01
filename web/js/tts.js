@@ -166,7 +166,7 @@ function isAccentMismatchUrl(audioUrl, explicitAccent) {
   );
 }
 
-function playAudioElement(url, playbackRate, token) {
+function playAudioElement(url, playbackRate, volume, token) {
   return new Promise((resolve) => {
     if (typeof Audio === 'undefined' || token !== playbackToken) {
       resolve(false);
@@ -184,6 +184,7 @@ function playAudioElement(url, playbackRate, token) {
       const audio = new Audio(url);
       audio.preload = 'auto';
       audio.playbackRate = playbackRate;
+      audio.volume = clamp(volume, 0, 1, 1.0);
       currentAudio = audio;
 
       audio.onended = () => {
@@ -213,11 +214,11 @@ function playAudioElement(url, playbackRate, token) {
   });
 }
 
-async function fetchBackendTtsAudio(text, accent, rate, token, timeoutMs = 5000) {
+async function fetchBackendTtsAudio(text, accent, rate, volume, token, timeoutMs = 5000) {
   const key = ttsCacheKey(text, accent, rate);
   const cachedUrl = getCachedBlobUrl(key);
   if (cachedUrl) {
-    return playAudioElement(cachedUrl, 1.0, token);
+    return playAudioElement(cachedUrl, 1.0, volume, token);
   }
 
   const controller = new AbortController();
@@ -245,7 +246,7 @@ async function fetchBackendTtsAudio(text, accent, rate, token, timeoutMs = 5000)
     setCachedBlobUrl(key, blobUrl);
 
     if (token !== playbackToken) return false;
-    return await playAudioElement(blobUrl, 1.0, token);
+    return await playAudioElement(blobUrl, 1.0, volume, token);
   } catch {
     return false;
   } finally {
@@ -260,7 +261,7 @@ async function fetchBackendTtsAudio(text, accent, rate, token, timeoutMs = 5000)
  * Calls window.speechSynthesis.speak() SYNCHRONOUSLY inside Promise constructor (0ms delay,
  * preserves iOS/Android/desktop user-gesture activation).
  */
-function speakViaWebSpeechSync(text, accent, rate, token) {
+function speakViaWebSpeechSync(text, accent, rate, volume, token) {
   return new Promise((resolve) => {
     if (
       typeof window === 'undefined' ||
@@ -287,6 +288,7 @@ function speakViaWebSpeechSync(text, accent, rate, token) {
       const utterance = new window.SpeechSynthesisUtterance(text);
       utterance.lang = accent === 'uk' ? 'en-GB' : 'en-US';
       utterance.rate = clamp(rate, 0.6, 1.4, 0.95);
+      utterance.volume = clamp(volume, 0, 1, 1.0);
 
       const voice = getPreCachedVoice(accent);
       if (voice) utterance.voice = voice;
@@ -355,7 +357,7 @@ export function stopSpeech() {
  *      US/UK voice — ZERO await before .speak()!
  * Always returns a Promise<boolean> that never rejects.
  */
-export function speakWord(word, { audioUrl = null, accent, rate, preferNativeAudio = false } = {}) {
+export function speakWord(word, { audioUrl = null, accent, rate, volume, preferNativeAudio = false } = {}) {
   const clean = String(word || '').replace(/\s+/g, ' ').trim();
   if (!clean) return Promise.resolve(false);
 
@@ -365,6 +367,7 @@ export function speakWord(word, { audioUrl = null, accent, rate, preferNativeAud
   const settings = getSettings() || {};
   const resolvedAccent = (accent || settings.accent || 'us') === 'uk' ? 'uk' : 'us';
   const resolvedRate = clamp(rate ?? settings.speechRate, 0.6, 1.4, 0.95);
+  const resolvedVolume = clamp(volume ?? settings.speechVolume, 0, 1, 1.0);
   const backendTtsReady = Boolean(isBackendOnline() && getBackendFeatures()?.tts);
 
   // Branch A: Explicit US/UK button inside expanded card -> prefer native MP3 -> /api/tts -> Web Speech
@@ -373,15 +376,15 @@ export function speakWord(word, { audioUrl = null, accent, rate, preferNativeAud
       try {
         if (audioUrl && !isAccentMismatchUrl(audioUrl, accent) && token === playbackToken) {
           const mp3Rate = clamp(resolvedRate, 0.7, 1.3, 1.0);
-          const ok = await playAudioElement(audioUrl, mp3Rate, token);
+          const ok = await playAudioElement(audioUrl, mp3Rate, resolvedVolume, token);
           if (ok || token !== playbackToken) return ok;
         }
         if (backendTtsReady && token === playbackToken) {
-          const ok = await fetchBackendTtsAudio(clean, resolvedAccent, resolvedRate, token, 5000);
+          const ok = await fetchBackendTtsAudio(clean, resolvedAccent, resolvedRate, resolvedVolume, token, 5000);
           if (ok || token !== playbackToken) return ok;
         }
         if (token !== playbackToken) return false;
-        return await speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, token);
+        return await speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, resolvedVolume, token);
       } catch {
         return false;
       }
@@ -391,21 +394,21 @@ export function speakWord(word, { audioUrl = null, accent, rate, preferNativeAud
   // Branch B: Default reader tap -> 0ms RAM Blob -> Backend /api/tts -> SYNCHRONOUS Web Speech (ZERO await!)
   const cachedBlobUrl = getCachedBlobUrl(ttsCacheKey(clean, resolvedAccent, resolvedRate));
   if (cachedBlobUrl) {
-    return playAudioElement(cachedBlobUrl, 1.0, token).catch(() => false);
+    return playAudioElement(cachedBlobUrl, 1.0, resolvedVolume, token).catch(() => false);
   }
 
   if (backendTtsReady) {
     return (async () => {
       try {
-        const ok = await fetchBackendTtsAudio(clean, resolvedAccent, resolvedRate, token, 5000);
+        const ok = await fetchBackendTtsAudio(clean, resolvedAccent, resolvedRate, resolvedVolume, token, 5000);
         if (ok || token !== playbackToken) return ok;
         if (audioUrl && !isAccentMismatchUrl(audioUrl, accent) && token === playbackToken) {
           const mp3Rate = clamp(resolvedRate, 0.7, 1.3, 1.0);
-          const mp3Ok = await playAudioElement(audioUrl, mp3Rate, token);
+          const mp3Ok = await playAudioElement(audioUrl, mp3Rate, resolvedVolume, token);
           if (mp3Ok || token !== playbackToken) return mp3Ok;
         }
         if (token !== playbackToken) return false;
-        return await speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, token);
+        return await speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, resolvedVolume, token);
       } catch {
         return false;
       }
@@ -413,7 +416,7 @@ export function speakWord(word, { audioUrl = null, accent, rate, preferNativeAud
   }
 
   // Autonomous PWA / GitHub Pages: ZERO await before speechSynthesis.speak()!
-  return speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, token).catch(() => false);
+  return speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, resolvedVolume, token).catch(() => false);
 }
 
 /**
@@ -422,7 +425,7 @@ export function speakWord(word, { audioUrl = null, accent, rate, preferNativeAud
  * 2) Local neural Edge TTS (/api/tts) when backend online
  * 3) Synchronous Browser Web Speech API
  */
-export function speakSentence(text, { accent, rate } = {}) {
+export function speakSentence(text, { accent, rate, volume } = {}) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
   if (!clean) return Promise.resolve(false);
 
@@ -432,27 +435,28 @@ export function speakSentence(text, { accent, rate } = {}) {
   const settings = getSettings() || {};
   const resolvedAccent = (accent || settings.accent || 'us') === 'uk' ? 'uk' : 'us';
   const resolvedRate = clamp(rate ?? settings.speechRate, 0.6, 1.4, 0.95);
+  const resolvedVolume = clamp(volume ?? settings.speechVolume, 0, 1, 1.0);
   const clipped = clean.slice(0, 800);
 
   const cachedBlobUrl = getCachedBlobUrl(ttsCacheKey(clipped, resolvedAccent, resolvedRate));
   if (cachedBlobUrl) {
-    return playAudioElement(cachedBlobUrl, 1.0, token).catch(() => false);
+    return playAudioElement(cachedBlobUrl, 1.0, resolvedVolume, token).catch(() => false);
   }
 
   if (isBackendOnline() && getBackendFeatures()?.tts) {
     return (async () => {
       try {
-        const ok = await fetchBackendTtsAudio(clipped, resolvedAccent, resolvedRate, token, 8000);
+        const ok = await fetchBackendTtsAudio(clipped, resolvedAccent, resolvedRate, resolvedVolume, token, 8000);
         if (ok || token !== playbackToken) return ok;
         if (token !== playbackToken) return false;
-        return await speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, token);
+        return await speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, resolvedVolume, token);
       } catch {
         return false;
       }
     })();
   }
 
-  return speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, token).catch(() => false);
+  return speakViaWebSpeechSync(clean, resolvedAccent, resolvedRate, resolvedVolume, token).catch(() => false);
 }
 
 /**

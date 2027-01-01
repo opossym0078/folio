@@ -78,8 +78,8 @@ CURATED_MULTI: Dict[str, Tuple[str, List[str]]] = {
     "a": ("неоп. артикль", ["один", "какой-то"]),
     "an": ("неоп. артикль", ["один (перед гласной)"]),
     "the": ("опред. артикль", ["этот", "тот самый"]),
-    "he": ("он", ["его (разг.)"]),
-    "she": ("она", ["её (разг.)"]),
+    "he": ("он", []),
+    "she": ("она", []),
     "it": ("оно", ["это", "он / она (неод.)"]),
     "we": ("мы", ["наш круг"]),
     "they": ("они", ["люди"]),
@@ -110,6 +110,19 @@ CURATED_MULTI: Dict[str, Tuple[str, List[str]]] = {
     "remark": ("замечание", ["заметить", "отметить", "высказаться"]),
     "remarked": ("заметил", ["отметил", "высказался"]),
     "gloom": ("мрак", ["уныние", "сумрак", "темнота"]),
+    "darkness": ("темнота", ["тьма", "мрак", "сумерки"]),
+    "frightened": ("испуганный", ["напуганный", "испугал"]),
+    "heiress": ("наследница", ["правопреемница"]),
+    "heiresses": ("наследницы", ["наследница"]),
+    "mistress": ("хозяйка", ["госпожа", "возлюбленная", "наставница"]),
+    "mistresses": ("хозяйки", ["госпожи", "возлюбленные"]),
+    "goddess": ("богиня", ["божество"]),
+    "goddesses": ("богини", ["богиня"]),
+    "gentleman": ("джентльмен", ["господин", "благородный человек"]),
+    "gentlemen": ("джентльмены", ["господа"]),
+    "apologetically": ("виновато", ["извиняясь", "с извинением"]),
+    "unaccountable": ("необъяснимый", ["странный", "непонятный"]),
+    "whispering": ("шёпот", ["шепчущий", "шелест"]),
     "shudder": ("вздрогнуть", ["содрогаться", "дрожь"]),
     "mutter": ("бормотать", ["ворчать", "бормотание"]),
     "mumble": ("бормотать", ["мямлить", "невнятно говорить"]),
@@ -273,10 +286,11 @@ CURATED_MULTI: Dict[str, Tuple[str, List[str]]] = {
 }
 
 SPOT_CHECK_WORDS = [
-    "gloom", "remark", "remarked", "remembered", "borders", "hours", "discussing",
-    "shudder", "mutter", "mumble", "sinister", "startle", "bewilder", "quiver",
-    "glimpse", "scowl", "sigh", "frown", "shrug", "dread", "haunt", "dull",
-    "frightful", "friend", "stand", "stood", "pale", "horse", "window", "interest",
+    "heiresses", "heiress", "mistresses", "goddesses", "gentlemen",
+    "apologetically", "frightened", "darkness", "gloom", "remarked",
+    "stood", "friend", "unaccountable", "whispering", "remembered",
+    "borders", "hours", "discussing", "shudder", "sinister",
+    "bewilder", "quiver", "glimpse", "pale", "window",
 ]
 
 CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
@@ -307,6 +321,7 @@ BAD_END_WORDS = {
     "в", "во", "на", "с", "со", "к", "ко", "о", "об", "от", "по", "из", "за",
     "для", "при", "под", "над", "у", "и", "или", "не", "как", "что", "а", "но",
     "кем-л", "чем-л", "кого-л", "чего-л", "кому-л", "чему-л", "себе", "себя", "бы",
+    "пр", "др", "т", "д", "п", "см", "ср", "е", "н", "тж", "уст", "разг",
 }
 
 
@@ -458,13 +473,17 @@ def parse_clean_glosses_from_chunk(chunk: str, domain_re: re.Pattern) -> List[st
         if not p or domain_re.search(p):
             continue
         p = re.sub(r"_[A-Za-zа-яА-ЯёЁ\.\-]+", " ", p)
+        # Strip ALL Mueller abbreviations (и пр., и др., и т. д., и т. п., см., уст., разг., etc.)
         p = re.sub(
-            r"\b(?:тж|обыкн|и т\.п|и т\.д|кем-л|чем-л|кого-л|чего-л|кому-л|чему-л|кого|чего)\b\.?",
+            r"\b(?:и\s+пр|и\s+др|и\s+т\.?\s*д|и\s+т\.?\s*п|т\.?\s*е|т\.?\s*н|т\.?\s*к|гл\.?\s*обр|тж|обыкн|см|ср|уст|разг|перен|поэт|книжн|пренебр|шутл|ирон|груб|вульг|жарг|напр|букв|прибл|особ|пр|др|кем-л|чем-л|кого-л|чего-л|кому-л|чему-л|ком-л|чём-л|кого|чего)\b\.?",
             " ",
             p,
+            flags=re.I,
         )
         p = re.sub(r"[«»\"'!?:\[\](){}<>=]", " ", p)
         p = re.sub(r"\s+", " ", p).strip(" .-,;:")
+        # Strip stray trailing "и" / "и пр" after abbreviation removal
+        p = re.sub(r"\s+(?:и|или|пр|др)$", "", p).strip(" .-,;:")
         if not p or re.search(r"[A-Za-z0-9]", p):
             continue
         p_low = p.lower()
@@ -733,6 +752,16 @@ def enrich_word_entry(
         main, alts = CURATED_MULTI[word]
         return compose_entry_value(main, list(alts), ipa)
 
+    # Strip any stale Mueller abbreviations from existing anchors too
+    def strip_anchor_abbrevs(s: str) -> str:
+        s = re.sub(
+            r"\b(?:и\s+пр|и\s+др|и\s+т\.?\s*д|и\s+т\.?\s*п|см|ср|уст|разг|перен)\b\.?",
+            "",
+            s,
+            flags=re.I,
+        )
+        return re.sub(r"\s+", " ", s).strip(" .-,;:")
+
     # 2. Seed from existing modern Google translation and/or irregular verb gloss
     seed_tokens: List[str] = []
     for raw_source in (existing_primary, morph_gloss):
@@ -744,7 +773,7 @@ def enrich_word_entry(
         else:
             raw_items = re.split(r"[;,]", raw_source)
         for item in raw_items:
-            c = item.strip()
+            c = strip_anchor_abbrevs(item.strip())
             if c and c.lower().replace("ё", "е") not in [x.lower().replace("ё", "е") for x in seed_tokens]:
                 seed_tokens.append(c)
 
@@ -862,13 +891,14 @@ async def build_dictionary(
         if freq_rank.get(w, 999999) < 15000 and find_lemma_in_m7(w, m7_lower, irreg_map):
             add_word(w)
 
-    # Priority 4: Remaining lowercase Mueller 7 headwords with IPA — prioritize multi-meaning literary words!
-    extra_m7 = [w for w in m7_lower.keys() if w not in seen and is_clean_word(w) and (w in ipa_us or w in ipa_uk)]
+    # Priority 4: Remaining lowercase Mueller 7 headwords — prioritize entries with IPA, then remaining clean literary words!
+    extra_m7 = [w for w in m7_lower.keys() if w not in seen and is_clean_word(w)]
     extra_m7.sort(
         key=lambda w: (
+            0 if (w in ipa_us or w in ipa_uk) else 1,
             0 if w in google_set else 1,
             0 if (w in ipa_us and w in ipa_uk) else 1,
-            0 if 4 <= len(w) <= 12 else 1,
+            0 if 4 <= len(w) <= 13 else 1,
             w,
         )
     )
@@ -902,21 +932,40 @@ async def build_dictionary(
         if len(parts) >= 3 and parts[2].strip():
             ipa_count += 1
 
-    # Fill remaining slots up to target_count strictly with rich multi-meaning literary Mueller 7 words!
+    # Fill remaining slots up to target_count: first multi-meaning literary Mueller 7 words, then remaining clean Mueller words!
+    single_meaning_overflow: List[Tuple[str, str]] = []
     for w in extra_m7:
         if len(final_dict) >= target_count:
             break
         if w in final_dict:
             continue
         ipa = ipa_us.get(w) or ipa_uk.get(w) or ""
+        if not ipa:
+            # Extract clean Mueller [IPA] transcription if present
+            m_tr = re.search(r"\[([^\]]{2,32})\]", m7_lower.get(w, "")[:120])
+            if m_tr:
+                raw_m = m_tr.group(1).replace("↗", "ˈ").replace("↘", "ˌ").replace("ɜ", "ə").strip()
+                if raw_m and not re.search(r"[а-яА-ЯёЁ\s,;]", raw_m):
+                    ipa = clean_ipa(raw_m)
         val = enrich_word_entry(w, "", "", m7_lower.get(w, ""), "", ipa)
         if not val:
             continue
         parts = val.split("|")
-        if len(parts) < 2 or not parts[1].strip():
+        if len(parts) >= 2 and parts[1].strip():
+            final_dict[w] = val
+            multi_count += 1
+            if len(parts) >= 3 and parts[2].strip():
+                ipa_count += 1
+        else:
+            single_meaning_overflow.append((w, val))
+
+    for w, val in single_meaning_overflow:
+        if len(final_dict) >= target_count:
+            break
+        if w in final_dict:
             continue
         final_dict[w] = val
-        multi_count += 1
+        parts = val.split("|")
         if len(parts) >= 3 and parts[2].strip():
             ipa_count += 1
 
@@ -933,7 +982,7 @@ async def build_dictionary(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build Folio offline quick EN->RU literary multi-meaning + IPA dictionary.")
-    parser.add_argument("--target", type=int, default=24500, help="Target word count (default: 24500)")
+    parser.add_argument("--target", type=int, default=32000, help="Target word count (default: 32000)")
     parser.add_argument(
         "--out",
         type=str,

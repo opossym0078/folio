@@ -14,6 +14,36 @@ const VERSION_CHECK_TIMEOUT_MS = 4000;
 const VISIBILITY_THROTTLE_MS = 60 * 1000;
 const PERIODIC_UPDATE_MS = 15 * 60 * 1000;
 
+export const THEMES = [
+  { id: 'paper', name: 'Бумага', isDark: false, themeColor: '#FAF7F0', bg: '#FAF7F0', ink: '#241E18' },
+  { id: 'white', name: 'Снег', isDark: false, themeColor: '#FFFFFF', bg: '#FFFFFF', ink: '#1B1D21' },
+  { id: 'sepia', name: 'Сепия', isDark: false, themeColor: '#F3EAD8', bg: '#F3EAD8', ink: '#3B2E22' },
+  { id: 'sage', name: 'Шалфей', isDark: false, themeColor: '#ECF2EB', bg: '#ECF2EB', ink: '#203025' },
+  { id: 'dusk', name: 'Сумерки', isDark: true, themeColor: '#22262E', bg: '#22262E', ink: '#E3DED4' },
+  { id: 'night', name: 'Ночь', isDark: true, themeColor: '#111317', bg: '#111317', ink: '#DDD6CA' },
+];
+
+export const FONTS = [
+  { id: 'serif', name: 'Literata', cssVar: 'var(--font-literata)' },
+  { id: 'lora', name: 'Lora', cssVar: 'var(--font-lora)' },
+  { id: 'merriweather', name: 'Merriweather', cssVar: 'var(--font-merriweather)' },
+  { id: 'garamond', name: 'Garamond', cssVar: 'var(--font-garamond)' },
+  { id: 'ptserif', name: 'PT Serif', cssVar: 'var(--font-ptserif)' },
+  { id: 'classic', name: 'Georgia', cssVar: 'var(--font-classic)' },
+  { id: 'sans', name: 'Inter', cssVar: 'var(--font-ui)' },
+];
+
+export const COVER_COLORS = [
+  '#7C4D3A',
+  '#355452',
+  '#4A5568',
+  '#6B4E71',
+  '#8A6232',
+  '#3B5978',
+  '#5C6B47',
+  '#8B3A3A',
+];
+
 export const DEFAULT_SETTINGS = Object.freeze({
   theme: 'paper',
   fontFamily: 'serif',
@@ -25,6 +55,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   autoSpeak: true,
   accent: 'us',
   speechRate: 0.95,
+  speechVolume: 1.0,
   serverUrl: '',
   aiProvider: 'none',
   aiApiKey: '',

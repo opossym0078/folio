@@ -2,9 +2,17 @@
  * Folio — Library Bookshelf (`#view-library`) & Dedicated Upload Studio (`#view-upload`)
  */
 
-import { getAllBooks, saveBook, deleteBook } from './storage.js';
+import { COVER_COLORS } from './config.js';
+import {
+  getAllBooks,
+  getBook,
+  saveBook,
+  deleteBook,
+  updateBookMetadata,
+} from './storage.js';
 import { parseBookFile, SUPPORTED_EXTENSIONS } from './parsers.js';
-import { showToast } from './app.js';
+import { getReaderContextActions } from './reader-view.js';
+import { showToast, showConfirmDialog } from './app.js';
 
 const FORMAT_LABELS = ['PDF', 'EPUB', 'FB2', 'DOCX', 'TXT', 'MD'];
 
@@ -310,18 +318,27 @@ function renderBookCardHTML(book) {
   const formatLabel = formatBadgeText(book.format);
 
   return `
-    <article class="book-card" data-open-book="${escapeAttr(book.id)}">
+    <article class="book-card" data-open-book="${escapeAttr(book.id)}" data-book-id="${escapeAttr(book.id)}">
       <div style="position: relative;">
         ${renderCoverHTML(book, false)}
-        <button type="button" class="book-card__delete" data-delete-book="${escapeAttr(book.id)}"
-          aria-label="Удалить книгу ${escapeAttr(book.title)}" title="Удалить книгу">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="3 6 5 6 21 6"/>
-            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
-            <path d="M10 11v6"/>
-            <path d="M14 11v6"/>
-          </svg>
-        </button>
+        <div class="book-card__actions">
+          <button type="button" class="book-card__edit" data-edit-book="${escapeAttr(book.id)}"
+            aria-label="Редактировать книгу ${escapeAttr(book.title)}" title="Редактировать книгу">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+            </svg>
+          </button>
+          <button type="button" class="book-card__delete" data-delete-book="${escapeAttr(book.id)}"
+            aria-label="Удалить книгу ${escapeAttr(book.title)}" title="Удалить книгу">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+              <path d="M10 11v6"/>
+              <path d="M14 11v6"/>
+            </svg>
+          </button>
+        </div>
       </div>
       <div class="book-card__meta">
         <h3 class="book-card__title">${escapeHtml(book.title)}</h3>
@@ -369,13 +386,27 @@ function bindLibraryEvents(container) {
       return;
     }
 
+    const editBtn = e.target.closest('[data-edit-book]');
+    if (editBtn) {
+      e.stopPropagation();
+      const bookId = editBtn.dataset.editBook;
+      if (bookId) openBookEditModal(bookId);
+      return;
+    }
+
     const deleteBtn = e.target.closest('[data-delete-book]');
     if (deleteBtn) {
       e.stopPropagation();
       const bookId = deleteBtn.dataset.deleteBook;
       const targetBook = cachedBooks.find((b) => b.id === bookId);
       const title = targetBook?.title || 'эту книгу';
-      const confirmed = window.confirm(`Удалить книгу «${title}» из библиотеки?`);
+      const confirmed = await showConfirmDialog({
+        title: 'Удалить книгу?',
+        message: `Книга «${title}» будет удалена из вашей библиотеки.`,
+        confirmLabel: 'Удалить',
+        cancelLabel: 'Отмена',
+        danger: true,
+      });
       if (!confirmed) return;
 
       try {
@@ -540,6 +571,232 @@ async function handleBookUpload(file, container) {
     if (progressBox) progressBox.hidden = true;
     showToast(err?.message || 'Ошибка при обработке книги', 'error');
   }
+}
+
+/* =========================================================================
+ * Book Metadata & Cover Editor Modal (`#book-edit-modal`)
+ * ========================================================================= */
+
+export async function openBookEditModal(bookId) {
+  const modal = document.getElementById('book-edit-modal');
+  const backdrop = document.getElementById('book-edit-modal-backdrop');
+  if (!modal || !backdrop || !bookId) return;
+
+  const book = await getBook(bookId);
+  if (!book) {
+    showToast('Книга не найдена', 'error');
+    return;
+  }
+
+  const draft = {
+    title: String(book.title || ''),
+    author: String(book.author || ''),
+    coverColor: book.coverColor || COVER_COLORS[0] || '#7C4D3A',
+    coverImage: book.coverImage || null,
+    format: book.format || 'txt',
+  };
+
+  const closeModal = () => {
+    modal.hidden = true;
+    backdrop.hidden = true;
+    modal.innerHTML = '';
+    backdrop.onclick = null;
+    document.removeEventListener('keydown', onKey, true);
+  };
+
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeModal();
+    }
+  };
+
+  const renderPreviewMarkup = () => renderCoverHTML(draft, true);
+
+  modal.innerHTML = `
+    <div class="dialog-modal__header">
+      <h2 class="dialog-modal__title">Редактировать книгу</h2>
+      <button type="button" class="icon-btn icon-btn--sm" id="btn-book-edit-close" aria-label="Закрыть">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18"/>
+          <line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="dialog-modal__body">
+      <div class="book-edit-cover-row">
+        <div class="book-edit-preview" id="book-edit-preview">
+          ${renderPreviewMarkup()}
+        </div>
+
+        <div class="book-edit-cover-controls">
+          <div class="setting-label" style="font-size: 12.5px;">Цвет переплёта</div>
+          <div class="cover-swatches" role="radiogroup" aria-label="Цвет обложки">
+            ${COVER_COLORS.map(
+              (hex) => `
+              <button type="button" class="cover-swatch ${draft.coverColor === hex && !draft.coverImage ? 'is-active' : ''}"
+                data-cover-color="${escapeAttr(hex)}"
+                style="background-color: ${escapeAttr(hex)};"
+                aria-label="Цвет ${escapeAttr(hex)}"></button>
+            `
+            ).join('')}
+          </div>
+
+          <div class="book-edit-upload-row">
+            <input type="file" id="book-edit-cover-input" accept="image/*" hidden>
+            <button type="button" class="btn btn--secondary btn--sm" id="btn-book-edit-upload-cover">
+              Своя обложка
+            </button>
+            <button type="button" class="btn btn--ghost btn--sm" id="btn-book-edit-reset-cover" ${draft.coverImage ? '' : 'hidden'}>
+              Сбросить обложку
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="setting-row setting-row--stack">
+        <label class="setting-label" for="edit-book-title">Название книги</label>
+        <input id="edit-book-title" class="setting-input" type="text" maxlength="160"
+          value="${escapeAttr(draft.title)}" placeholder="Введите название">
+      </div>
+
+      <div class="setting-row setting-row--stack">
+        <label class="setting-label" for="edit-book-author">Автор</label>
+        <input id="edit-book-author" class="setting-input" type="text" maxlength="120"
+          value="${escapeAttr(draft.author)}" placeholder="Неизвестный автор">
+      </div>
+    </div>
+
+    <div class="dialog-modal__footer">
+      <button type="button" class="btn btn--secondary btn--sm" id="btn-book-edit-cancel">Отмена</button>
+      <button type="button" class="btn btn--primary btn--sm" id="btn-book-edit-save">Сохранить</button>
+    </div>
+  `;
+
+  backdrop.hidden = false;
+  modal.hidden = false;
+  backdrop.onclick = closeModal;
+  document.addEventListener('keydown', onKey, true);
+
+  const previewEl = modal.querySelector('#book-edit-preview');
+  const titleInput = modal.querySelector('#edit-book-title');
+  const authorInput = modal.querySelector('#edit-book-author');
+  const fileInput = modal.querySelector('#book-edit-cover-input');
+  const resetCoverBtn = modal.querySelector('#btn-book-edit-reset-cover');
+
+  const refreshPreview = () => {
+    if (previewEl) previewEl.innerHTML = renderPreviewMarkup();
+    if (resetCoverBtn) resetCoverBtn.hidden = !draft.coverImage;
+  };
+
+  modal.querySelector('#btn-book-edit-close')?.addEventListener('click', closeModal);
+  modal.querySelector('#btn-book-edit-cancel')?.addEventListener('click', closeModal);
+
+  titleInput?.addEventListener('input', () => {
+    draft.title = titleInput.value;
+    refreshPreview();
+  });
+
+  authorInput?.addEventListener('input', () => {
+    draft.author = authorInput.value;
+    refreshPreview();
+  });
+
+  modal.querySelectorAll('[data-cover-color]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      draft.coverColor = btn.dataset.coverColor;
+      draft.coverImage = null;
+      modal.querySelectorAll('[data-cover-color]').forEach((b) =>
+        b.classList.toggle('is-active', b === btn)
+      );
+      refreshPreview();
+    });
+  });
+
+  modal.querySelector('#btn-book-edit-upload-cover')?.addEventListener('click', () => {
+    fileInput?.click();
+  });
+
+  fileInput?.addEventListener('change', async () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!file) return;
+    try {
+      draft.coverImage = await resizeImageToDataUrl(file, 360, 0.82);
+      modal.querySelectorAll('[data-cover-color]').forEach((b) => b.classList.remove('is-active'));
+      refreshPreview();
+    } catch {
+      showToast('Не удалось загрузить изображение обложки', 'error');
+    }
+  });
+
+  resetCoverBtn?.addEventListener('click', () => {
+    draft.coverImage = null;
+    modal.querySelectorAll('[data-cover-color]').forEach((b) =>
+      b.classList.toggle('is-active', b.dataset.coverColor === draft.coverColor)
+    );
+    refreshPreview();
+  });
+
+  modal.querySelector('#btn-book-edit-save')?.addEventListener('click', async () => {
+    const cleanTitle = draft.title.trim();
+    if (!cleanTitle) {
+      showToast('Введите название книги', 'error');
+      titleInput?.focus();
+      return;
+    }
+
+    try {
+      const updated = await updateBookMetadata(bookId, {
+        title: cleanTitle,
+        author: draft.author.trim() || 'Неизвестный автор',
+        coverColor: draft.coverColor,
+        coverImage: draft.coverImage,
+      });
+      closeModal();
+      getReaderContextActions()?.refreshBookTitle?.(updated);
+      const libView = document.getElementById('view-library');
+      if (libView && !libView.hidden) {
+        await renderLibraryView();
+      }
+      showToast('Книга обновлена', 'success');
+    } catch (err) {
+      console.error('[Folio] Update book metadata failed:', err);
+      showToast('Не удалось сохранить изменения', 'error');
+    }
+  });
+
+  titleInput?.focus();
+}
+
+function resizeImageToDataUrl(file, maxDim = 360, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('FileReader error'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas unavailable'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 /* =========================================================================

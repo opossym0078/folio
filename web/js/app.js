@@ -1,14 +1,17 @@
 /**
  * Folio — Main Application Controller
  * Bootstraps storage, instant quick-dict & voice preloading, backend auto-detection,
- * PWA auto-update SW, theme/typography, 4-tab navigation, badges,
- * categorized 4-tab Settings modal, LexiLab sync UI, and shared toasts.
+ * PWA auto-update SW, 6 themes + 7 fonts + color-scheme sync, 4-tab navigation,
+ * custom Folio-themed context menu, themed confirm dialog, categorized 4-tab Settings,
+ * LexiLab sync UI, private #gemini= local onboarding, and shared toasts.
  */
 
 import {
   APP_VERSION,
   BUILD_NUMBER,
   DEFAULT_SETTINGS,
+  THEMES,
+  FONTS,
   getSettings,
   saveSettings,
   detectBackend,
@@ -22,6 +25,7 @@ import {
   getAllVocab,
   getDueFlashcards,
   getBook,
+  deleteBook,
 } from './storage.js';
 import {
   LEXILAB_URL,
@@ -34,35 +38,51 @@ import {
   preloadQuickDict,
   GEMINI_FALLBACK_MODELS,
   testAiConnection,
+  translateText,
 } from './translate-api.js';
-import { preloadVoices, speakWord } from './tts.js';
-import { renderLibraryView, renderUploadView } from './library-view.js';
-import { openBookInReader, closeReaderView } from './reader-view.js';
-import { initWordUI, closeAllWordOverlays } from './word-ui.js';
+import { preloadVoices, speakWord, speakSentence } from './tts.js';
+import {
+  renderLibraryView,
+  renderUploadView,
+  openBookEditModal,
+} from './library-view.js';
+import {
+  openBookInReader,
+  closeReaderView,
+  getReaderContextActions,
+} from './reader-view.js';
+import {
+  initWordUI,
+  closeAllWordOverlays,
+  openWordPopover,
+  openWordDrawer,
+  quickSaveWordFromContext,
+} from './word-ui.js';
 import {
   renderVocabView,
   renderFlashcardsView,
   cleanupFlashcardsListeners,
 } from './vocab-view.js';
 
-const THEME_META_COLORS = {
-  paper: '#FAF7F0',
-  sepia: '#F3EAD8',
-  night: '#16191F',
-};
-
-const FONT_STACK_MAP = {
-  serif: 'var(--font-literata)',
-  literata: 'var(--font-literata)',
-  lora: 'var(--font-lora)',
-  georgia: 'var(--font-georgia)',
-  sans: 'var(--font-sans)',
-};
-
 let currentView = 'library';
 let settingsModalOpen = false;
 let activeSettingsTab = 'appearance';
 let initialized = false;
+let contextMenuOpen = false;
+
+/* =========================================================================
+ * Theme & Font Lookup Helpers
+ * ========================================================================= */
+
+function resolveThemeObj(themeId) {
+  return THEMES.find((t) => t.id === themeId) || THEMES[0];
+}
+
+function resolveFontObj(fontId) {
+  const normalized =
+    fontId === 'literata' ? 'serif' : fontId === 'georgia' ? 'classic' : fontId;
+  return FONTS.find((f) => f.id === normalized) || FONTS[0];
+}
 
 /* =========================================================================
  * Shared Toast Helper
@@ -99,39 +119,463 @@ export function showToast(message, type = 'info') {
 }
 
 /* =========================================================================
- * Theme & Typography Application
+ * Themed Confirm Dialog (`#confirm-modal`) — replaces native OS confirm()
+ * ========================================================================= */
+
+/**
+ * Show a Folio-themed confirmation dialog.
+ * @returns {Promise<boolean>}
+ */
+export function showConfirmDialog({
+  title = 'Подтвердите действие',
+  message = '',
+  confirmLabel = 'Удалить',
+  cancelLabel = 'Отмена',
+  danger = true,
+} = {}) {
+  const modal = document.getElementById('confirm-modal');
+  const backdrop = document.getElementById('confirm-modal-backdrop');
+  if (!modal || !backdrop) {
+    return Promise.resolve(false);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+
+    const close = (result) => {
+      if (settled) return;
+      settled = true;
+      modal.hidden = true;
+      backdrop.hidden = true;
+      modal.innerHTML = '';
+      backdrop.onclick = null;
+      document.removeEventListener('keydown', onKey, true);
+      resolve(Boolean(result));
+    };
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close(false);
+      } else if (e.key === 'Enter' && document.activeElement?.id !== 'btn-confirm-cancel') {
+        e.preventDefault();
+        e.stopPropagation();
+        close(true);
+      }
+    };
+
+    modal.innerHTML = `
+      <div class="dialog-modal__header">
+        <h2 class="dialog-modal__title">${escapeHtml(title)}</h2>
+        <button type="button" class="icon-btn icon-btn--sm" id="btn-confirm-close" aria-label="Закрыть">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-modal__body">
+        <p style="font-size: 14px; line-height: 1.55; color: var(--ink-secondary);">${escapeHtml(message)}</p>
+      </div>
+      <div class="dialog-modal__footer">
+        <button type="button" class="btn btn--secondary btn--sm" id="btn-confirm-cancel">${escapeHtml(cancelLabel)}</button>
+        <button type="button" class="btn ${danger ? 'btn--danger' : 'btn--primary'} btn--sm" id="btn-confirm-ok">${escapeHtml(confirmLabel)}</button>
+      </div>
+    `;
+
+    backdrop.hidden = false;
+    modal.hidden = false;
+
+    backdrop.onclick = () => close(false);
+    modal.querySelector('#btn-confirm-close')?.addEventListener('click', () => close(false));
+    modal.querySelector('#btn-confirm-cancel')?.addEventListener('click', () => close(false));
+    modal.querySelector('#btn-confirm-ok')?.addEventListener('click', () => close(true));
+    document.addEventListener('keydown', onKey, true);
+
+    modal.querySelector('#btn-confirm-cancel')?.focus();
+  });
+}
+
+/* =========================================================================
+ * Custom Folio-Themed Context Menu (`#folio-context-menu`)
+ * ========================================================================= */
+
+export function closeContextMenu() {
+  contextMenuOpen = false;
+  const menu = document.getElementById('folio-context-menu');
+  if (menu) {
+    menu.hidden = true;
+    menu.innerHTML = '';
+  }
+}
+
+function initContextMenu() {
+  document.addEventListener('contextmenu', (e) => {
+    // Allow native menu when holding Shift or right-clicking editable inputs
+    if (e.shiftKey) return;
+    const target = e.target;
+    if (
+      target instanceof Element &&
+      target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')
+    ) {
+      return;
+    }
+
+    const menu = document.getElementById('folio-context-menu');
+    if (!menu) return;
+
+    e.preventDefault();
+    const spec = buildContextMenuSpec(target);
+    if (!spec || !spec.items || spec.items.length === 0) {
+      closeContextMenu();
+      return;
+    }
+
+    renderContextMenu(menu, spec, e.clientX, e.clientY);
+  });
+
+  document.addEventListener('mousedown', (e) => {
+    if (!contextMenuOpen) return;
+    const menu = document.getElementById('folio-context-menu');
+    if (menu && !menu.contains(e.target)) {
+      closeContextMenu();
+    }
+  });
+
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Escape' && contextMenuOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeContextMenu();
+      }
+    },
+    true
+  );
+
+  window.addEventListener('scroll', () => {
+    if (contextMenuOpen) closeContextMenu();
+  }, { passive: true });
+
+  window.addEventListener('resize', () => {
+    if (contextMenuOpen) closeContextMenu();
+  }, { passive: true });
+}
+
+function buildContextMenuSpec(target) {
+  const el = target instanceof Element ? target : null;
+  const readerActions = getReaderContextActions();
+
+  // 1. Right-clicked on a word token `.w` inside Reader
+  const wordEl = el?.closest('#view-reader .w');
+  if (wordEl && currentView === 'reader') {
+    const rawWord = (wordEl.dataset.word || wordEl.textContent || '').trim();
+    const sentence = readerActions?.extractSentenceForWordEl
+      ? readerActions.extractSentenceForWordEl(wordEl)
+      : '';
+    const book = readerActions?.getCurrentBook ? readerActions.getCurrentBook() : null;
+
+    return {
+      header: rawWord,
+      items: [
+        {
+          label: `Озвучить «${truncateText(rawWord, 18)}»`,
+          icon: ctxIconSpeaker(),
+          action: () => speakWord(rawWord),
+        },
+        {
+          label: 'Подробный перевод',
+          icon: ctxIconBook(),
+          action: () => {
+            openWordDrawer(rawWord, {
+              sentence,
+              bookId: book?.id || null,
+              bookTitle: book?.title || '',
+            });
+          },
+        },
+        ...(sentence
+          ? [
+              {
+                label: 'Перевести предложение',
+                icon: ctxIconTranslate(),
+                action: () => {
+                  openWordPopover(wordEl, rawWord, sentence, book);
+                  const pop = document.getElementById('word-popover');
+                  pop?.querySelector('[data-pop-action="translate-sentence"]')?.click();
+                },
+              },
+            ]
+          : []),
+        {
+          label: 'В словарь',
+          icon: ctxIconStar(),
+          action: () => quickSaveWordFromContext(rawWord, sentence, book),
+        },
+        { sep: true },
+        {
+          label: 'Копировать слово',
+          icon: ctxIconCopy(),
+          action: () => copyTextToClipboard(rawWord, 'Слово скопировано'),
+        },
+      ],
+    };
+  }
+
+  // 2. Non-empty text selection anywhere
+  const selText = window.getSelection()?.toString().replace(/\s+/g, ' ').trim() || '';
+  if (selText.length > 0) {
+    return {
+      header: truncateText(selText, 28),
+      items: [
+        {
+          label: 'Перевести выделенное',
+          icon: ctxIconTranslate(),
+          action: async () => {
+            try {
+              const res = await translateText(selText.slice(0, 400), 'en', 'ru');
+              showToast(res?.translation || 'Перевод недоступен', 'info');
+            } catch {
+              showToast('Не удалось перевести текст', 'error');
+            }
+          },
+        },
+        {
+          label: 'Озвучить выделенное',
+          icon: ctxIconSpeaker(),
+          action: () => speakSentence(selText.slice(0, 600)),
+        },
+        { sep: true },
+        {
+          label: 'Копировать',
+          icon: ctxIconCopy(),
+          action: () => copyTextToClipboard(selText, 'Текст скопирован'),
+        },
+      ],
+    };
+  }
+
+  // 3. Right-clicked on a book card in Library
+  const bookCard = el?.closest('.book-card[data-book-id], .continue-card[data-open-book]');
+  if (bookCard) {
+    const bookId = bookCard.dataset.bookId || bookCard.dataset.openBook;
+    const titleEl = bookCard.querySelector('.book-card__title, .continue-card__title');
+    const titleText = titleEl?.textContent?.trim() || 'Книга';
+    if (bookId) {
+      return {
+        header: truncateText(titleText, 26),
+        items: [
+          {
+            label: 'Открыть книгу',
+            icon: ctxIconBook(),
+            action: () => openBookById(bookId),
+          },
+          {
+            label: 'Редактировать книгу',
+            icon: ctxIconEdit(),
+            action: () => openBookEditModal(bookId),
+          },
+          { sep: true },
+          {
+            label: 'Удалить книгу',
+            icon: ctxIconTrash(),
+            danger: true,
+            action: async () => {
+              const ok = await showConfirmDialog({
+                title: 'Удалить книгу?',
+                message: `Книга «${titleText}» будет удалена из вашей библиотеки.`,
+                confirmLabel: 'Удалить',
+                cancelLabel: 'Отмена',
+                danger: true,
+              });
+              if (!ok) return;
+              try {
+                await deleteBook(bookId);
+                showToast('Книга удалена из библиотеки', 'info');
+                if (currentView === 'library') await renderLibraryView();
+              } catch {
+                showToast('Не удалось удалить книгу', 'error');
+              }
+            },
+          },
+        ],
+      };
+    }
+  }
+
+  // 4. Inside Reader view
+  if (currentView === 'reader' && readerActions) {
+    const s = getSettings();
+    const isBookMode = s.readingMode === 'paginated';
+    return {
+      header: truncateText(readerActions.getCurrentBook?.()?.title || 'Читалка', 26),
+      items: [
+        {
+          label: 'Оглавление',
+          icon: ctxIconList(),
+          action: () => readerActions.openToc(),
+        },
+        {
+          label: 'Закладка',
+          icon: ctxIconBookmark(),
+          action: () => readerActions.toggleBookmark(),
+        },
+        {
+          label: isBookMode ? 'Режим ленты' : 'Режим книги (2 кол.)',
+          icon: ctxIconBook(),
+          action: () => readerActions.toggleMode(),
+        },
+        { sep: true },
+        {
+          label: 'Полноэкранный режим',
+          kbd: 'F',
+          icon: ctxIconExpand(),
+          action: () => readerActions.toggleFullscreen(),
+        },
+        {
+          label: 'Режим фокуса',
+          kbd: 'Z',
+          icon: ctxIconEye(),
+          action: () => readerActions.toggleFocus(),
+        },
+        {
+          label: 'Настройки',
+          icon: ctxIconSliders(),
+          action: () => openSettingsModal(),
+        },
+        { sep: true },
+        {
+          label: '← В библиотеку',
+          kbd: 'Esc',
+          action: () => readerActions.backToLibrary(),
+        },
+      ],
+    };
+  }
+
+  // 5. Global context menu
+  return {
+    header: 'Folio',
+    items: [
+      {
+        label: 'Библиотека',
+        icon: ctxIconBook(),
+        action: () => navigateTo('library'),
+      },
+      {
+        label: 'Загрузить книгу',
+        icon: ctxIconUpload(),
+        action: () => navigateTo('upload'),
+      },
+      {
+        label: 'Мой словарь',
+        icon: ctxIconStar(),
+        action: () => navigateTo('vocab'),
+      },
+      {
+        label: 'Настройки',
+        icon: ctxIconSliders(),
+        action: () => openSettingsModal(),
+      },
+      { sep: true },
+      {
+        label: 'Обновить страницу',
+        icon: ctxIconRefresh(),
+        action: () => window.location.reload(),
+      },
+    ],
+  };
+}
+
+function renderContextMenu(menu, spec, clientX, clientY) {
+  const parts = [];
+  if (spec.header) {
+    parts.push(`<div class="context-menu__header">${escapeHtml(spec.header)}</div>`);
+  }
+
+  spec.items.forEach((item, idx) => {
+    if (item.sep) {
+      parts.push(`<div class="context-menu__sep" role="separator"></div>`);
+      return;
+    }
+    parts.push(`
+      <button type="button" class="context-menu__item ${item.danger ? 'context-menu__item--danger' : ''}" data-ctx-idx="${idx}" role="menuitem">
+        ${item.icon ? `<span class="context-menu__icon" aria-hidden="true">${item.icon}</span>` : ''}
+        <span class="context-menu__label">${escapeHtml(item.label)}</span>
+        ${item.kbd ? `<span class="context-menu__kbd">${escapeHtml(item.kbd)}</span>` : ''}
+      </button>
+    `);
+  });
+
+  menu.innerHTML = parts.join('');
+  menu.hidden = false;
+  contextMenuOpen = true;
+
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const mw = menu.offsetWidth || 230;
+  const mh = menu.offsetHeight || 220;
+  const margin = 8;
+
+  const left = Math.max(margin, Math.min(clientX, vw - mw - margin));
+  const top = Math.max(margin, Math.min(clientY, vh - mh - margin));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+
+  menu.onclick = (e) => {
+    const btn = e.target.closest('[data-ctx-idx]');
+    if (!btn) return;
+    const item = spec.items[Number(btn.dataset.ctxIdx)];
+    closeContextMenu();
+    if (item && typeof item.action === 'function') {
+      item.action();
+    }
+  };
+}
+
+async function copyTextToClipboard(text, successMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(successMsg, 'success');
+  } catch {
+    showToast('Не удалось скопировать в буфер обмена', 'error');
+  }
+}
+
+/* =========================================================================
+ * Theme & Typography Application (6 Themes + 7 Fonts + color-scheme)
  * ========================================================================= */
 
 export function applySettingsToDocument(settings = getSettings()) {
   const root = document.documentElement;
   const prevTheme = root.getAttribute('data-theme');
-  const theme = ['paper', 'sepia', 'night'].includes(settings.theme)
-    ? settings.theme
-    : DEFAULT_SETTINGS.theme;
-  const fontKey = FONT_STACK_MAP[settings.fontFamily] ? settings.fontFamily : 'serif';
+  const themeObj = resolveThemeObj(settings.theme || DEFAULT_SETTINGS.theme);
+  const fontObj = resolveFontObj(settings.fontFamily || DEFAULT_SETTINGS.fontFamily);
   const fontSize = clampNumber(settings.fontSize, 14, 28, DEFAULT_SETTINGS.fontSize);
   const lineHeight = clampNumber(settings.lineHeight, 1.35, 2.25, DEFAULT_SETTINGS.lineHeight);
   const contentWidth = clampNumber(settings.contentWidth, 520, 960, DEFAULT_SETTINGS.contentWidth);
 
-  const themeChanged = Boolean(prevTheme && prevTheme !== theme);
+  const themeChanged = Boolean(prevTheme && prevTheme !== themeObj.id);
   if (themeChanged) {
     root.classList.add('theme-switching');
   }
 
-  root.setAttribute('data-theme', theme);
-  root.setAttribute('data-font', fontKey);
-  root.style.setProperty('--reader-font', FONT_STACK_MAP[fontKey]);
+  root.setAttribute('data-theme', themeObj.id);
+  root.style.colorScheme = themeObj.isDark ? 'dark' : 'light';
+  root.setAttribute('data-font', fontObj.id);
+  root.style.setProperty('--reader-font', fontObj.cssVar);
   root.style.setProperty('--reader-size', `${fontSize}px`);
   root.style.setProperty('--reader-line-height', String(lineHeight));
   root.style.setProperty('--reader-width', `${contentWidth}px`);
 
   const metaTheme = document.getElementById('meta-theme-color');
   if (metaTheme) {
-    metaTheme.setAttribute('content', THEME_META_COLORS[theme] || THEME_META_COLORS.paper);
+    metaTheme.setAttribute('content', themeObj.themeColor);
   }
 
   if (themeChanged) {
-    // Flush styles cleanly with transitions suppressed, then re-enable next frame
     void root.offsetHeight;
     window.requestAnimationFrame(() => {
       root.classList.remove('theme-switching');
@@ -154,6 +598,7 @@ export async function navigateTo(view, options = {}) {
     ? view
     : 'library';
 
+  closeContextMenu();
   if (currentView === 'reader' && target !== 'reader') {
     closeReaderView();
   }
@@ -263,7 +708,6 @@ function updateServerStatusBadge(status = null) {
   const features = status?.features || getBackendFeatures();
   const textEl = badge.querySelector('.status-pill__text');
 
-  // Keep header clean in standalone PWA mode; only show badge when local server is connected
   badge.hidden = !online;
   badge.classList.toggle('is-online', online);
 
@@ -328,6 +772,7 @@ export function openSettingsModal(initialTab = null) {
   const backdrop = document.getElementById('settings-modal-backdrop');
   if (!modal || !backdrop) return;
 
+  closeContextMenu();
   if (initialTab && ['appearance', 'reading', 'lexilab', 'advanced'].includes(initialTab)) {
     activeSettingsTab = initialTab;
   }
@@ -453,13 +898,16 @@ function buildSettingsPaneBodyHTML(tab) {
   const s = getSettings();
 
   if (tab === 'appearance') {
+    const activeTheme = resolveThemeObj(s.theme).id;
+    const activeFont = resolveFontObj(s.fontFamily).id;
+
     return `
       <div class="settings-pane__header">
         <h3 class="settings-pane__title">Внешний вид</h3>
-        <p class="settings-pane__desc">Бумага, шрифт и комфортная ширина строки</p>
+        <p class="settings-pane__desc">6 тем бумаги, 7 книжных шрифтов и ширина строки</p>
       </div>
 
-      <div class="settings-live-preview settings-live-preview--${escapeAttr(s.theme)}" id="settings-live-preview">
+      <div class="settings-live-preview settings-live-preview--${escapeAttr(activeTheme)}" id="settings-live-preview">
         <div class="settings-live-preview__label">Предпросмотр</div>
         <p class="settings-live-preview__text">
           “She <span class="settings-live-preview__word">stood</span> by the window and looked out at the quiet garden.”
@@ -469,18 +917,14 @@ function buildSettingsPaneBodyHTML(tab) {
       <div class="settings-card">
         <div class="settings-card__title">Тема страницы</div>
         <div class="theme-swatches" role="radiogroup" aria-label="Тема оформления">
-          <button type="button" class="theme-swatch theme-swatch--paper ${s.theme === 'paper' ? 'is-active' : ''}" data-set-theme="paper">
-            <span class="theme-swatch__preview">Aa</span>
-            <span class="theme-swatch__name">Бумага</span>
-          </button>
-          <button type="button" class="theme-swatch theme-swatch--sepia ${s.theme === 'sepia' ? 'is-active' : ''}" data-set-theme="sepia">
-            <span class="theme-swatch__preview">Aa</span>
-            <span class="theme-swatch__name">Сепия</span>
-          </button>
-          <button type="button" class="theme-swatch theme-swatch--night ${s.theme === 'night' ? 'is-active' : ''}" data-set-theme="night">
-            <span class="theme-swatch__preview">Aa</span>
-            <span class="theme-swatch__name">Ночь</span>
-          </button>
+          ${THEMES.map(
+            (t) => `
+            <button type="button" class="theme-swatch theme-swatch--${escapeAttr(t.id)} ${activeTheme === t.id ? 'is-active' : ''}" data-set-theme="${escapeAttr(t.id)}">
+              <span class="theme-swatch__preview">Aa</span>
+              <span class="theme-swatch__name">${escapeHtml(t.name)}</span>
+            </button>
+          `
+          ).join('')}
         </div>
       </div>
 
@@ -488,10 +932,13 @@ function buildSettingsPaneBodyHTML(tab) {
         <div class="settings-card__title">Типографика</div>
 
         <div class="font-pills">
-          <button type="button" class="font-pill ${s.fontFamily === 'serif' || s.fontFamily === 'literata' ? 'is-active' : ''}" data-set-font="serif" style="font-family: var(--font-literata)">Literata</button>
-          <button type="button" class="font-pill ${s.fontFamily === 'lora' ? 'is-active' : ''}" data-set-font="lora" style="font-family: var(--font-lora)">Lora</button>
-          <button type="button" class="font-pill ${s.fontFamily === 'georgia' ? 'is-active' : ''}" data-set-font="georgia" style="font-family: var(--font-georgia)">Georgia</button>
-          <button type="button" class="font-pill ${s.fontFamily === 'sans' ? 'is-active' : ''}" data-set-font="sans" style="font-family: var(--font-sans)">Inter</button>
+          ${FONTS.map(
+            (f) => `
+            <button type="button" class="font-pill ${activeFont === f.id ? 'is-active' : ''}" data-set-font="${escapeAttr(f.id)}" style="font-family: ${escapeAttr(f.cssVar)}">
+              ${escapeHtml(f.name)}
+            </button>
+          `
+          ).join('')}
         </div>
 
         <div class="settings-sliders-grid">
@@ -524,10 +971,12 @@ function buildSettingsPaneBodyHTML(tab) {
   }
 
   if (tab === 'reading') {
+    const volPct = Math.round(clampNumber(s.speechVolume, 0, 1, 1.0) * 100);
+
     return `
       <div class="settings-pane__header">
         <h3 class="settings-pane__title">Чтение и звук</h3>
-        <p class="settings-pane__desc">Листание страниц, подсветка словаря и произношение</p>
+        <p class="settings-pane__desc">Разворот книги, подсветка словаря, акцент и громкость</p>
       </div>
 
       <div class="settings-card">
@@ -535,7 +984,7 @@ function buildSettingsPaneBodyHTML(tab) {
 
         <div class="segmented-control">
           <button type="button" class="segment-btn ${s.readingMode !== 'paginated' ? 'is-active' : ''}" data-set-mode="scroll">Лента (Скролл)</button>
-          <button type="button" class="segment-btn ${s.readingMode === 'paginated' ? 'is-active' : ''}" data-set-mode="paginated">Страницы (Книга)</button>
+          <button type="button" class="segment-btn ${s.readingMode === 'paginated' ? 'is-active' : ''}" data-set-mode="paginated">Книга (2 колонки)</button>
         </div>
 
         <div class="setting-row">
@@ -569,14 +1018,25 @@ function buildSettingsPaneBodyHTML(tab) {
           <button type="button" class="segment-btn ${s.accent === 'uk' ? 'is-active' : ''}" data-set-accent="uk">UK · Британский</button>
         </div>
 
-        <div class="setting-row">
-          <div style="flex: 1; min-width: 0;">
-            <div class="setting-row__head" style="margin-bottom: 6px;">
+        <div class="settings-sliders-grid settings-sliders-grid--2col">
+          <div class="setting-row setting-row--stack">
+            <div class="setting-row__head">
               <label class="setting-label" for="set-speech-rate">Скорость речи</label>
               <span class="setting-value" id="val-speech-rate">${Number(s.speechRate).toFixed(2)}×</span>
             </div>
             <input id="set-speech-rate" class="setting-slider" type="range" min="0.6" max="1.4" step="0.05" value="${s.speechRate}">
           </div>
+
+          <div class="setting-row setting-row--stack">
+            <div class="setting-row__head">
+              <label class="setting-label" for="set-speech-volume">Громкость</label>
+              <span class="setting-value" id="val-speech-volume">${volPct}%</span>
+            </div>
+            <input id="set-speech-volume" class="setting-slider" type="range" min="0" max="100" step="5" value="${volPct}">
+          </div>
+        </div>
+
+        <div>
           <button type="button" class="btn btn--soft btn--sm" id="btn-test-voice">
             Проверить голос
           </button>
@@ -816,9 +1276,21 @@ function bindSettingsPaneEvents(pane, modal) {
     saveSettings({ speechRate });
   });
 
+  const volInput = pane.querySelector('#set-speech-volume');
+  const volVal = pane.querySelector('#val-speech-volume');
+  volInput?.addEventListener('input', () => {
+    const pct = Math.max(0, Math.min(100, Math.round(Number(volInput.value))));
+    if (volVal) volVal.textContent = `${pct}%`;
+    saveSettings({ speechVolume: pct / 100 });
+  });
+
   pane.querySelector('#btn-test-voice')?.addEventListener('click', () => {
     const cur = getSettings();
-    speakWord('wonderful', { accent: cur.accent, rate: cur.speechRate });
+    speakWord('wonderful', {
+      accent: cur.accent,
+      rate: cur.speechRate,
+      volume: cur.speechVolume,
+    });
   });
 
   // LexiLab tab
@@ -927,7 +1399,6 @@ function bindSettingsPaneEvents(pane, modal) {
   });
 
   aiTestBtn?.addEventListener('click', async () => {
-    // Persist latest typed inputs before testing
     const providerVal = aiProviderSelect?.value || getSettings().aiProvider;
     const keyVal = aiKeyInput?.value.trim() || '';
     const modelVal = aiModelInput?.value.trim() || '';
@@ -975,7 +1446,7 @@ function bindSettingsPaneEvents(pane, modal) {
   const serverUrlInput = pane.querySelector('#set-server-url');
   const testServerBtn = pane.querySelector('#btn-test-server');
   const serverHint = pane.querySelector('#settings-server-hint');
-  const buildInfo = `Folio v${APP_VERSION}${BUILD_NUMBER > 0 ? ` (сборка #${BUILD_NUMBER})` : ''}`;
+  const buildInfo = `Folio v${APP_VERSION}${BUILD_NUMBER > 0 ? ` · #${BUILD_NUMBER}` : ''}`;
 
   serverUrlInput?.addEventListener('change', () => {
     saveSettings({ serverUrl: serverUrlInput.value.trim() });
@@ -1067,8 +1538,56 @@ function refreshLexiLabStatusInModal(status) {
 }
 
 /* =========================================================================
- * Utilities
+ * Context Menu Icons & Utilities
  * ========================================================================= */
+
+function ctxIconSpeaker() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>`;
+}
+function ctxIconBook() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>`;
+}
+function ctxIconTranslate() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l6 6"/><path d="M4 14l6-6 2-3"/><path d="M2 5h12"/><path d="M22 22l-5-10-5 10"/><path d="M14 18h6"/></svg>`;
+}
+function ctxIconStar() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+}
+function ctxIconCopy() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+}
+function ctxIconEdit() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`;
+}
+function ctxIconTrash() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>`;
+}
+function ctxIconList() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="15" y2="12"/><line x1="4" y1="18" x2="18" y2="18"/></svg>`;
+}
+function ctxIconBookmark() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>`;
+}
+function ctxIconExpand() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+}
+function ctxIconEye() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
+}
+function ctxIconSliders() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/></svg>`;
+}
+function ctxIconUpload() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`;
+}
+function ctxIconRefresh() {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
+}
+
+function truncateText(str, maxLen) {
+  const s = String(str || '').trim();
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+}
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -1099,7 +1618,6 @@ function handlePrivateHashSetup() {
       return null;
     }
 
-    // Immediately wipe hash from URL bar & browser history so key never persists in URL
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
 
     const firstSegment = rawValue.split('&')[0] || '';
@@ -1130,7 +1648,7 @@ async function bootstrap() {
   // 0. Check private local-only `#gemini=<KEY>` hash import & wipe URL hash immediately
   const hashSetupToast = handlePrivateHashSetup();
 
-  // 1. Apply theme & typography immediately to prevent FOUC & hide offline pill
+  // 1. Apply theme, color-scheme & typography immediately to prevent FOUC & hide offline pill
   applySettingsToDocument(getSettings());
   updateServerStatusBadge({ online: false });
 
@@ -1142,7 +1660,9 @@ async function bootstrap() {
     showToast(hashSetupToast, 'success');
   }
 
-  // 3. Wire header navigation & global chrome
+  // 3. Wire header navigation, custom context menu & global chrome
+  initContextMenu();
+
   document.getElementById('brand-home')?.addEventListener('click', () => {
     navigateTo('library');
   });
@@ -1195,6 +1715,12 @@ async function bootstrap() {
 
   window.addEventListener('folio:open-settings', (e) => {
     openSettingsModal(e.detail?.tab || null);
+  });
+
+  window.addEventListener('folio:books-changed', () => {
+    if (currentView === 'library') {
+      renderLibraryView().catch(() => {});
+    }
   });
 
   // 5. Initialize Word UI listeners

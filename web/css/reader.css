@@ -37,8 +37,76 @@ body.is-fullscreen {
   transition: transform 260ms var(--ease-out-expo), opacity 200ms ease;
 }
 
+[data-theme="dusk"] .reader-toolbar,
 [data-theme="night"] .reader-toolbar {
   box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.36);
+}
+
+/* --------------------------------------------------------------------------
+   Bookmate-Style Silk Bookmark Ribbon (.bookmate-ribbon)
+   -------------------------------------------------------------------------- */
+
+.bookmate-ribbon {
+  position: fixed;
+  top: 0;
+  right: clamp(18px, 4vw, 56px);
+  z-index: 35;
+  width: 30px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  cursor: pointer;
+  background: var(--border-strong);
+  opacity: 0.55;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 80%, 0 100%);
+  transition: height 240ms var(--ease-out-expo), background-color 180ms ease,
+              opacity 180ms ease, filter 180ms ease;
+}
+
+.bookmate-ribbon::before {
+  content: '';
+  position: absolute;
+  inset: 0 5px 0 5px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24), transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+.bookmate-ribbon:hover {
+  height: 34px;
+  opacity: 0.88;
+  background: var(--accent);
+}
+
+.bookmate-ribbon:hover::before {
+  opacity: 0.7;
+}
+
+.bookmate-ribbon.is-bookmarked {
+  height: 52px;
+  opacity: 1;
+  background: linear-gradient(180deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 82%, #4a1508) 100%);
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.20));
+}
+
+.bookmate-ribbon.is-bookmarked::before {
+  opacity: 1;
+}
+
+body.is-focus .bookmate-ribbon:not(.is-bookmarked) {
+  opacity: 0.18;
+  height: 14px;
+}
+
+body.is-focus .bookmate-ribbon:not(.is-bookmarked):hover {
+  opacity: 0.85;
+  height: 32px;
+}
+
+body.is-focus .bookmate-ribbon.is-bookmarked {
+  height: 44px;
+  opacity: 0.92;
 }
 
 /* Hairline Reading Progress Bar along top edge of bottom dock */
@@ -327,23 +395,27 @@ body.is-focus .reader-stage--paginated {
 
 .aa-themes {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 7px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .aa-theme-btn {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  padding: 8px 6px;
+  gap: 4px;
+  padding: 5px 4px;
   border-radius: var(--radius-sm);
   border: 1.5px solid var(--border);
   background: var(--bg);
-  font-size: 12px;
+  font-size: 10.5px;
   font-weight: 600;
   color: var(--ink);
-  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, transform 120ms ease;
+}
+
+.aa-theme-btn:hover {
+  transform: translateY(-1px);
 }
 
 .aa-theme-btn.is-active {
@@ -353,20 +425,42 @@ body.is-focus .reader-stage--paginated {
 
 .aa-theme-btn__swatch {
   width: 100%;
-  height: 26px;
+  height: 24px;
   border-radius: 5px;
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: var(--font-literata);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   border: 1px solid rgba(0, 0, 0, 0.08);
 }
 
 .aa-theme-btn--paper .aa-theme-btn__swatch { background: #FAF7F0; color: #241E18; }
+.aa-theme-btn--white .aa-theme-btn__swatch { background: #FFFFFF; color: #1B1D21; border-color: #D9DCE2; }
 .aa-theme-btn--sepia .aa-theme-btn__swatch { background: #F3EAD8; color: #3B2E22; }
-.aa-theme-btn--night .aa-theme-btn__swatch { background: #16191F; color: #E6DFD3; border-color: #2C3240; }
+.aa-theme-btn--sage .aa-theme-btn__swatch  { background: #ECF2EB; color: #203025; }
+.aa-theme-btn--dusk .aa-theme-btn__swatch  { background: #22262E; color: #E3DED4; border-color: #39404F; }
+.aa-theme-btn--night .aa-theme-btn__swatch { background: #111317; color: #DDD6CA; border-color: #262B36; }
+
+.aa-volume-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.aa-volume-row .setting-slider {
+  flex: 1 1 auto;
+}
+
+.aa-volume-row__val {
+  min-width: 38px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+}
 
 .aa-stepper {
   display: grid;
@@ -728,10 +822,154 @@ body.is-focus .reader-stage--paginated {
   overflow: hidden;
   margin: 0 auto;
   scrollbar-width: none;
+  box-sizing: border-box;
 }
 
 .reader-paginated-viewport::-webkit-scrollbar {
   display: none;
+}
+
+/* Open Hardcover 2-Column Book Spread on Desktop (>= 860px) */
+@media (min-width: 860px) {
+  .reader-paginated-viewport.is-two-col {
+    width: 100%;
+    max-width: min(1140px, calc(100vw - 96px));
+    background: var(--surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 14px;
+    box-shadow: var(--shadow-md);
+    padding: 34px 44px;
+  }
+
+  .reader-paginated-viewport.is-two-col::after {
+    content: '';
+    position: absolute;
+    top: 8px;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 42px;
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(0, 0, 0, 0.03) 38%,
+      rgba(0, 0, 0, 0.085) 50%,
+      rgba(0, 0, 0, 0.03) 62%,
+      transparent 100%
+    );
+    z-index: 4;
+  }
+
+  [data-theme="dusk"] .reader-paginated-viewport.is-two-col::after,
+  [data-theme="night"] .reader-paginated-viewport.is-two-col::after {
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(0, 0, 0, 0.12) 38%,
+      rgba(0, 0, 0, 0.28) 50%,
+      rgba(0, 0, 0, 0.12) 62%,
+      transparent 100%
+    );
+  }
+
+  .reader-stage--paginated:has(.is-two-col) .reader-page-footer {
+    max-width: min(1140px, calc(100vw - 96px));
+  }
+}
+
+/* Realistic 3D Book Page-Turn Leaf Overlay */
+.page-flip-stage {
+  position: absolute;
+  inset: 0;
+  perspective: 1800px;
+  pointer-events: none;
+  z-index: 12;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.page-flip-leaf {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--surface);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  will-change: transform, opacity;
+}
+
+.page-flip-leaf::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.page-flip-leaf--next {
+  left: 50%;
+  width: 50%;
+  transform-origin: left center;
+  border-left: 1px solid var(--border-subtle);
+  animation: bookFlipNext 380ms cubic-bezier(0.25, 0.85, 0.35, 1) forwards;
+}
+
+.page-flip-leaf--next::after {
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.09) 0%, rgba(255, 255, 255, 0.07) 26%, transparent 65%);
+}
+
+.page-flip-leaf--prev {
+  left: 0;
+  width: 50%;
+  transform-origin: right center;
+  border-right: 1px solid var(--border-subtle);
+  animation: bookFlipPrev 380ms cubic-bezier(0.25, 0.85, 0.35, 1) forwards;
+}
+
+.page-flip-leaf--prev::after {
+  background: linear-gradient(270deg, rgba(0, 0, 0, 0.09) 0%, rgba(255, 255, 255, 0.07) 26%, transparent 65%);
+}
+
+.reader-paginated-viewport:not(.is-two-col) .page-flip-leaf--next,
+.reader-paginated-viewport:not(.is-two-col) .page-flip-leaf--prev {
+  left: 0;
+  width: 100%;
+}
+
+@keyframes bookFlipNext {
+  0% {
+    transform: rotateY(0deg);
+    opacity: 0.96;
+    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.08);
+  }
+  50% {
+    transform: rotateY(-92deg);
+    opacity: 0.92;
+    box-shadow: -18px 0 36px rgba(0, 0, 0, 0.18);
+  }
+  100% {
+    transform: rotateY(-180deg);
+    opacity: 0;
+    box-shadow: 0 0 0 rgba(0, 0, 0, 0);
+  }
+}
+
+@keyframes bookFlipPrev {
+  0% {
+    transform: rotateY(0deg);
+    opacity: 0.96;
+    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.08);
+  }
+  50% {
+    transform: rotateY(92deg);
+    opacity: 0.92;
+    box-shadow: 18px 0 36px rgba(0, 0, 0, 0.18);
+  }
+  100% {
+    transform: rotateY(180deg);
+    opacity: 0;
+    box-shadow: 0 0 0 rgba(0, 0, 0, 0);
+  }
 }
 
 .reader-body--paginated {

@@ -193,28 +193,90 @@ function getQuickDictEntry(word) {
   return quickDictMap.get(word) || null;
 }
 
+function deriveInflectedIpa(baseIpa, clean, lemma, analysis = null) {
+  const raw = String(baseIpa || '').trim();
+  if (!raw) return '';
+  if (!clean || !lemma || clean === lemma) return raw;
+
+  const core = raw.replace(/^\/+|\/+$/g, '').trim();
+  if (!core) return '';
+
+  // 1. Plural / 3rd-person -s / -es (e.g. heiress /ˈɛrəs/ -> heiresses /ˈɛrəsɪz/)
+  const isPluralOr3rd =
+    clean.endsWith('s') &&
+    (!lemma.endsWith('s') || clean === `${lemma}es` || clean === `${lemma}s`);
+  if (isPluralOr3rd) {
+    if (/(?:tʃ|dʒ|[szʃʒ])$/.test(core)) return `/${core}ɪz/`;
+    if (/[ptkfθ]$/.test(core)) return `/${core}s/`;
+    return `/${core}z/`;
+  }
+
+  // 2. Regular -ed (never apply to irregular V2/V3 like stood/went)
+  if (!analysis?.isIrregular && clean.endsWith('ed') && !lemma.endsWith('ed')) {
+    if (/[td]$/.test(core)) return `/${core}ɪd/`;
+    if (/(?:tʃ|[pkfθsʃ])$/.test(core)) return `/${core}t/`;
+    return `/${core}d/`;
+  }
+
+  // 3. Regular -ing
+  if (clean.endsWith('ing') && !lemma.endsWith('ing')) {
+    return `/${core}ɪŋ/`;
+  }
+
+  // 4. Regular -ly / -ally adverbs (e.g. apologetic -> apologetically)
+  if (clean.endsWith('ly') && !lemma.endsWith('ly')) {
+    return core.endsWith('l') ? `/${core}i/` : `/${core}li/`;
+  }
+
+  // 5. Regular adjective -er / -est
+  if (analysis?.posHint === 'adjective') {
+    if (clean.endsWith('est') && !lemma.endsWith('est')) return `/${core}ɪst/`;
+    if (clean.endsWith('er') && !lemma.endsWith('er')) return `/${core}ər/`;
+  }
+
+  // Guaranteed non-empty fallback to base IPA
+  return raw;
+}
+
 function lookupRamQuickDetails(analysis) {
   const clean = analysis.clean;
   const lemma = analysis.lemma;
 
   const cleanEntry = getQuickDictEntry(clean);
-  const lemmaEntry = lemma && lemma !== clean ? getQuickDictEntry(lemma) : null;
+  let baseWord = lemma && lemma !== clean ? lemma : '';
+  let lemmaEntry = baseWord ? getQuickDictEntry(baseWord) : null;
 
-  // Also check candidateLemmas whenever lemmaEntry is missing so inflected forms ALWAYS pull base alts!
+  // Also check candidateLemmas & -ally/-ily/-ly adverb stems whenever lemmaEntry is missing
   let candidateEntry = null;
+  let candidateWord = '';
   if (!lemmaEntry) {
     for (const cand of analysis.candidateLemmas || []) {
       if (!cand || cand === clean) continue;
       const hit = getQuickDictEntry(cand);
       if (hit) {
         candidateEntry = hit;
+        candidateWord = cand;
         break;
+      }
+    }
+    if (!candidateEntry && clean.length >= 5 && clean.endsWith('ly')) {
+      const advStems = [];
+      if (clean.endsWith('ally') && clean.length >= 7) advStems.push(clean.slice(0, -2), clean.slice(0, -4));
+      if (clean.endsWith('ily') && clean.length >= 6) advStems.push(`${clean.slice(0, -3)}y`);
+      advStems.push(clean.slice(0, -2), `${clean.slice(0, -2)}e`);
+      for (const stem of advStems) {
+        const hit = getQuickDictEntry(stem);
+        if (hit) {
+          candidateEntry = hit;
+          candidateWord = stem;
+          break;
+        }
       }
     }
   }
 
   const chapterClean = getChapterQuickEntry(clean);
-  const chapterLemma = lemma && lemma !== clean ? getChapterQuickEntry(lemma) : null;
+  const chapterLemma = baseWord ? getChapterQuickEntry(baseWord) : null;
 
   const irregRu =
     (lemma && Object.prototype.hasOwnProperty.call(IRREGULAR_VERBS, lemma) && IRREGULAR_VERBS[lemma].ru) ||
@@ -236,9 +298,10 @@ function lookupRamQuickDetails(analysis) {
   }
   if (chapterClean?.alts?.length) rawAlts.push(...chapterClean.alts);
 
-  // For inflected forms (e.g. stood -> stand, remembered -> remember, borders -> border),
+  // For inflected forms (e.g. stood -> stand, remembered -> remember, heiresses -> heiress),
   // ALWAYS enrich quickAlts with the base lemma's rich Russian meanings at t = 0ms!
   const baseEntry = lemmaEntry || candidateEntry;
+  const resolvedBaseWord = lemmaEntry ? baseWord : candidateWord;
   if (baseEntry) {
     if (baseEntry.main) rawAlts.push(baseEntry.main);
     if (baseEntry.alts?.length) rawAlts.push(...baseEntry.alts);
@@ -272,11 +335,11 @@ function lookupRamQuickDetails(analysis) {
     if (quickAlts.length >= 4) break;
   }
 
-  // Prefer exact IPA of clicked word form (never copy stand's /stænd/ onto stood!)
-  const ipa =
-    cleanEntry?.ipa ||
-    (!cleanEntry && analysis.clean === analysis.lemma && baseEntry?.ipa ? baseEntry.ipa : '') ||
-    '';
+  // Phonological inflected-IPA derivation + base fallback (NEVER drop known base IPA!)
+  let ipa = cleanEntry?.ipa || '';
+  if (!ipa && baseEntry?.ipa) {
+    ipa = deriveInflectedIpa(baseEntry.ipa, clean, resolvedBaseWord || lemma, analysis);
+  }
 
   return {
     quickTranslation: primary,
@@ -568,6 +631,127 @@ async function fetchDictionaryWithFallback(analysis) {
 }
 
 // ---------------------------------------------------------------------------
+// Datamuse API Fallback (100k+ English words with exact IPA & definitions)
+// ---------------------------------------------------------------------------
+
+function normalizeDatamuseIpa(rawIpa) {
+  let inner = String(rawIpa || '').trim().replace(/^\/+|\/+$/g, '');
+  if (!inner) return '';
+  inner = inner
+    .replace(/ɫ/g, 'l')
+    .replace(/ɹ/g, 'r')
+    .replace(/ɡ/g, 'g')
+    .replace(/ɚ/g, 'ər');
+  if (inner.includes('ɝ')) {
+    const stressIdx = inner.indexOf('ˈ');
+    let out = '';
+    for (let i = 0; i < inner.length; i++) {
+      if (inner[i] === 'ɝ') {
+        out += stressIdx !== -1 && i > stressIdx + 2 ? 'ər' : 'ɜr';
+      } else {
+        out += inner[i];
+      }
+    }
+    inner = out;
+  }
+  return `/${inner}/`;
+}
+
+async function fetchDatamuse(word) {
+  if (!word) return null;
+  const url = `https://api.datamuse.com/words?sp=${encodeURIComponent(word)}&md=rd&ipa=1&max=1`;
+  const list = await fetchJsonWithTimeout(url, {}, 4000);
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const item = list[0];
+  if (!item || String(item.word || '').toLowerCase() !== word.toLowerCase()) return null;
+
+  let phonetic = '';
+  if (Array.isArray(item.tags)) {
+    const ipaTag = item.tags.find((t) => typeof t === 'string' && t.startsWith('ipa_pron:'));
+    if (ipaTag) {
+      phonetic = normalizeDatamuseIpa(ipaTag.slice('ipa_pron:'.length));
+    }
+  }
+
+  const posMap = { n: 'noun', v: 'verb', adj: 'adjective', adv: 'adverb', u: 'other' };
+  const meaningMap = new Map();
+  if (Array.isArray(item.defs)) {
+    for (const rawDef of item.defs) {
+      if (typeof rawDef !== 'string') continue;
+      const tabIdx = rawDef.indexOf('\t');
+      const posCode = tabIdx !== -1 ? rawDef.slice(0, tabIdx).trim().toLowerCase() : 'u';
+      const defText = (tabIdx !== -1 ? rawDef.slice(tabIdx + 1) : rawDef).trim();
+      if (!defText) continue;
+      const pos = posMap[posCode] || 'other';
+      if (!meaningMap.has(pos)) {
+        meaningMap.set(pos, {
+          partOfSpeech: pos,
+          partOfSpeechRu: posToRu(pos),
+          translations: [],
+          definitions: [],
+          synonyms: [],
+          antonyms: [],
+        });
+      }
+      const bucket = meaningMap.get(pos);
+      if (bucket.definitions.length < 4) {
+        bucket.definitions.push({
+          en: defText,
+          ru: '',
+          exampleEn: '',
+          exampleRu: '',
+        });
+      }
+    }
+  }
+
+  const meanings = Array.from(meaningMap.values());
+  if (!phonetic && meanings.length === 0) return null;
+
+  return {
+    word: item.word,
+    phonetic,
+    phonetics: { us: phonetic, uk: phonetic },
+    meanings,
+  };
+}
+
+async function fetchDatamuseWithFallback(analysis) {
+  const queue = [];
+  if (analysis.clean) queue.push(analysis.clean);
+  if (analysis.lemma && analysis.lemma !== analysis.clean) queue.push(analysis.lemma);
+
+  let bestPhonetic = '';
+  let bestMeanings = [];
+
+  for (const cand of queue) {
+    try {
+      const dm = await fetchDatamuse(cand);
+      if (!dm) continue;
+      if (!bestPhonetic && dm.phonetic) {
+        bestPhonetic =
+          cand === analysis.clean
+            ? dm.phonetic
+            : deriveInflectedIpa(dm.phonetic, analysis.clean, cand, analysis);
+      }
+      if (bestMeanings.length === 0 && dm.meanings.length > 0) {
+        bestMeanings = dm.meanings;
+      }
+      if (bestPhonetic && bestMeanings.length > 0) break;
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  if (!bestPhonetic && bestMeanings.length === 0) return null;
+  return {
+    phonetic: bestPhonetic,
+    phonetics: { us: bestPhonetic, uk: bestPhonetic },
+    meanings: bestMeanings,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Morphology Enrichment (shared by Instant, Backend & Autonomous paths)
 // ---------------------------------------------------------------------------
 
@@ -598,6 +782,67 @@ function resolveGrammarTargets(analysis, meanings) {
   const adjBase = hasAdjMeaning ? analysis.lemma : null;
 
   return { verbBase, nounBase, adjBase };
+}
+
+const PROPER_DEF_HINT_RE =
+  /\b(female given name|male given name|given name|first name|surname|family name|proper noun|character in|city in|town in|country in|river in|region in|capital of|goddess of|god of|mythological|fictional character)\b/i;
+
+function detectProperName(analysis, meanings, hasStandardDictEntry) {
+  const rawTrimmed = String(analysis?.original || '').replace(/^[^A-Za-z]+/, '');
+  const isCapitalized = /^[A-Z][a-z]/.test(rawTrimmed);
+  const inQuickDict =
+    Boolean(analysis?.clean && quickDictMap.has(analysis.clean)) ||
+    Boolean(analysis?.lemma && quickDictMap.has(analysis.lemma));
+
+  const allEnDefs = [];
+  for (const m of meanings || []) {
+    for (const d of m.definitions || []) {
+      if (d?.en) allEnDefs.push(d.en);
+    }
+  }
+  const hasProperDefHint = allEnDefs.some((txt) => PROPER_DEF_HINT_RE.test(txt));
+
+  if (hasProperDefHint && !inQuickDict) return true;
+  if (isCapitalized && !inQuickDict && !hasStandardDictEntry) return true;
+  return false;
+}
+
+function trimShortGloss(text, maxLen = 95) {
+  const cleaned = String(text || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^\([^)]+\)\s*/, '')
+    .trim()
+    .replace(/[.;,]+$/, '')
+    .trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= maxLen) return cleaned;
+  const cut = cleaned.slice(0, maxLen - 1);
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${(lastSpace > 40 ? cut.slice(0, lastSpace) : cut).trim()}…`;
+}
+
+function buildShortGloss(meanings, isProperName, existingGloss = '') {
+  if (existingGloss && String(existingGloss).trim()) {
+    return trimShortGloss(existingGloss);
+  }
+  for (const m of meanings || []) {
+    for (const d of m.definitions || []) {
+      if (d?.ru && d.ru.trim()) {
+        return trimShortGloss(d.ru);
+      }
+    }
+  }
+  // Fallback for English proper-name definitions if translation wasn't available
+  for (const m of meanings || []) {
+    for (const d of m.definitions || []) {
+      const en = String(d?.en || '');
+      if (/female given name/i.test(en)) return 'женское имя';
+      if (/male given name/i.test(en)) return 'мужское имя';
+      if (/given name|first name/i.test(en)) return 'личное имя';
+      if (/surname|family name/i.test(en)) return 'фамилия';
+    }
+  }
+  return isProperName ? 'имя собственное' : '';
 }
 
 function enrichLookupResult(rawData, analysis, contextSentence = '') {
@@ -683,9 +928,17 @@ function enrichLookupResult(rawData, analysis, contextSentence = '') {
     uk: rawData?.phonetics?.uk || phonetic,
   };
 
+  const isProperName =
+    rawData?.isProperName !== undefined
+      ? Boolean(rawData.isProperName)
+      : detectProperName(analysis, meanings, Boolean(rawData?.hasFreeDictEntry));
+  const shortGloss = buildShortGloss(meanings, isProperName, rawData?.shortGloss || '');
+
   let contextualHint = rawData?.contextualHint || '';
   if (!contextualHint) {
-    if (analysis.formNote) {
+    if (isProperName) {
+      contextualHint = 'имя собственное';
+    } else if (analysis.formNote) {
       contextualHint = analysis.formNote;
     } else if (partOfSpeechPrimary) {
       contextualHint = posToRu(partOfSpeechPrimary);
@@ -701,6 +954,8 @@ function enrichLookupResult(rawData, analysis, contextSentence = '') {
     posHint: analysis.posHint,
     formNote: analysis.formNote || null,
     isIrregular: Boolean(analysis.isIrregular || verbGrammar?.isIrregular),
+    isProperName,
+    shortGloss,
     phonetic,
     phonetics,
     audioUrl: rawData?.audioUrl || null,
@@ -822,6 +1077,8 @@ export function getQuickWordSync(rawWord) {
     posHint: analysis.posHint,
     formNote: analysis.formNote || null,
     isIrregular: Boolean(analysis.isIrregular || verbGrammar?.isIrregular),
+    isProperName: false,
+    shortGloss: '',
     quickTranslation,
     quickAlts,
     contextualHint,
@@ -1103,7 +1360,7 @@ export async function lookupWord(rawWord, contextSentence = '') {
     };
   }
 
-  const cacheKey = `word:${analysis.clean}`;
+  const cacheKey = `word_v2:${analysis.clean}`;
 
   // 1b. Check IndexedDB cache
   try {
@@ -1176,6 +1433,12 @@ export async function lookupWord(rawWord, contextSentence = '') {
         : Promise.resolve(null),
     ]);
 
+    // 3b. Datamuse API fallback whenever Free Dictionary returned 404, empty IPA, or empty meanings!
+    let datamuseRes = null;
+    if (!dictRes || !dictRes.phonetic || !dictRes.meanings?.length) {
+      datamuseRes = await fetchDatamuseWithFallback(analysis);
+    }
+
     // Determine primary Russian translation (with quick-dict fallback)
     let quickTranslation = trCleanRes?.translation || trLemmaRes?.translation || '';
     if (
@@ -1191,16 +1454,16 @@ export async function lookupWord(rawWord, contextSentence = '') {
       if (ramGloss) quickTranslation = ramGloss;
     }
 
-    // Merge meanings from Free Dictionary + Google Translate bilingual dictionary
+    // Merge meanings from Free Dictionary (or Datamuse fallback) + Google Translate bilingual dictionary
     const meaningsByPos = new Map();
-    if (dictRes?.meanings) {
-      for (const m of dictRes.meanings) {
-        meaningsByPos.set(m.partOfSpeech, {
-          ...m,
-          translations: [...(m.translations || [])],
-          definitions: m.definitions.map((d) => ({ ...d })),
-        });
-      }
+    const primarySourceMeanings =
+      dictRes?.meanings?.length ? dictRes.meanings : (datamuseRes?.meanings || []);
+    for (const m of primarySourceMeanings) {
+      meaningsByPos.set(m.partOfSpeech, {
+        ...m,
+        translations: [...(m.translations || [])],
+        definitions: m.definitions.map((d) => ({ ...d })),
+      });
     }
 
     const dictBlocks = [
@@ -1279,16 +1542,39 @@ export async function lookupWord(rawWord, contextSentence = '') {
       defToTranslate[i].ru = translatedBatch[uniqueExamples.length + i] || '';
     }
 
-    const hasRemoteData = Boolean(trCleanRes || trLemmaRes || dictRes || meanings.length > 0);
+    // Resolve best phonetic: FreeDict (derived if fetched lemma for inflected word!) -> Datamuse -> RAM derived IPA
+    let bestPhonetic = dictRes?.phonetic || '';
+    if (
+      bestPhonetic &&
+      dictRes?.dictWord &&
+      normalizeWord(dictRes.dictWord) !== analysis.clean
+    ) {
+      bestPhonetic = deriveInflectedIpa(bestPhonetic, analysis.clean, normalizeWord(dictRes.dictWord), analysis);
+    }
+    if (!bestPhonetic && datamuseRes?.phonetic) {
+      bestPhonetic = datamuseRes.phonetic;
+    }
+
+    const bestPhonetics = {
+      us: dictRes?.phonetics?.us && normalizeWord(dictRes.dictWord) === analysis.clean
+        ? dictRes.phonetics.us
+        : (bestPhonetic || datamuseRes?.phonetics?.us || ''),
+      uk: dictRes?.phonetics?.uk && normalizeWord(dictRes.dictWord) === analysis.clean
+        ? dictRes.phonetics.uk
+        : (bestPhonetic || datamuseRes?.phonetics?.uk || ''),
+    };
+
+    const hasRemoteData = Boolean(trCleanRes || trLemmaRes || dictRes || datamuseRes || meanings.length > 0);
     const enriched = enrichLookupResult(
       {
-        phonetic: dictRes?.phonetic || '',
-        phonetics: dictRes?.phonetics || { us: '', uk: '' },
+        phonetic: bestPhonetic,
+        phonetics: bestPhonetics,
         audioUrl: dictRes?.audioUrl || null,
         audioUrls: dictRes?.audioUrls || { us: null, uk: null },
         quickTranslation,
         meanings,
         examples,
+        hasFreeDictEntry: Boolean(dictRes && dictRes.meanings?.length),
         detailsLoaded: true,
         source: hasRemoteData ? 'client' : 'offline-morphology',
       },

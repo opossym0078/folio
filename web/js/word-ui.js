@@ -378,6 +378,8 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
       const hadQuickTranslation = Boolean(prevQuick);
       const hadQuickAlts = collectAltTranslations(prevData, prevQuick).length > 0;
       const hadIpa = Boolean(prevData.phonetic || prevData.phonetics?.us || prevData.phonetics?.uk);
+      const hadGloss = Boolean(prevData.shortGloss);
+      const hadProper = Boolean(prevData.isProperName);
 
       const merged = enrichLookupData(fullResult, morph, rawWord);
       if (!merged.quickTranslation && prevQuick) {
@@ -385,6 +387,12 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
       }
       if ((!Array.isArray(merged.quickAlts) || merged.quickAlts.length === 0) && prevQuickAlts.length > 0) {
         merged.quickAlts = prevQuickAlts;
+      }
+      if (!merged.shortGloss && prevData.shortGloss) {
+        merged.shortGloss = prevData.shortGloss;
+      }
+      if (!merged.isProperName && prevData.isProperName) {
+        merged.isProperName = prevData.isProperName;
       }
       activeWordData = merged;
       activeDetailsLoaded = true;
@@ -407,8 +415,9 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
           renderCompactPopover(popover);
           if (activeAnchorEl) positionPopover(popover, activeAnchorEl, false);
         } else {
-          // Keep compact popover rock-steady with ZERO visual jump/flicker
+          // Keep compact popover rock-steady: quietly patch only missing IPA / gloss / proper badge in place
           syncSavedButtonsInPopover(popover);
+          let patchedLayout = false;
           if (!hadIpa) {
             const nextIpa = activeWordData.phonetic || activeWordData.phonetics?.us || activeWordData.phonetics?.uk || '';
             if (nextIpa) {
@@ -418,9 +427,33 @@ export function openWordPopover(wordEl, rawWord, sentence = '', book = null) {
                 ipaEl = document.createElement('div');
                 ipaEl.className = 'word-popover__ipa';
                 titleGroup.appendChild(ipaEl);
+                patchedLayout = true;
               }
               if (ipaEl) ipaEl.textContent = nextIpa;
             }
+          }
+          if (!hadProper && activeWordData.isProperName) {
+            const headerEl = popover.querySelector('.word-popover__header');
+            if (headerEl && !popover.querySelector('.word-popover__proper-badge')) {
+              const badge = document.createElement('span');
+              badge.className = 'word-popover__proper-badge';
+              badge.textContent = 'Имя собственное';
+              headerEl.insertAdjacentElement('afterend', badge);
+              patchedLayout = true;
+            }
+          }
+          if (!hadGloss && activeWordData.shortGloss && nextAlts.length === 0) {
+            const bodyEl = popover.querySelector('.word-popover__body');
+            if (bodyEl && !bodyEl.querySelector('.word-popover__gloss')) {
+              const glossEl = document.createElement('div');
+              glossEl.className = 'word-popover__gloss';
+              glossEl.textContent = activeWordData.shortGloss;
+              bodyEl.appendChild(glossEl);
+              patchedLayout = true;
+            }
+          }
+          if (patchedLayout && activeAnchorEl) {
+            positionPopover(popover, activeAnchorEl, false);
           }
         }
       } else if (activeState === 'expanded' && !popover.hidden) {
@@ -501,6 +534,7 @@ export async function openWordDrawer(rawWord, opts = {}) {
   }
 
   lazyTranslateContextSentence(seq);
+  maybePreloadAiInBackground();
 
   try {
     const [fullResult, vocabMatch] = await Promise.all([
@@ -575,6 +609,20 @@ function expandCurrentPopover() {
   }
 
   lazyTranslateContextSentence(lookupSeq);
+  maybePreloadAiInBackground();
+}
+
+function maybePreloadAiInBackground() {
+  if (!hasAiConfigured()) return;
+  const aiKey = getCurrentAiKey();
+  if (
+    aiSessionCache.has(aiKey) ||
+    (aiState.data && aiState.forKey === aiKey) ||
+    (aiState.loading && aiState.forKey === aiKey)
+  ) {
+    return;
+  }
+  runAiExplanation({ background: true });
 }
 
 function collapseCurrentPopover() {
@@ -647,6 +695,7 @@ function renderCompactPopover(popover) {
       </div>
     </div>
 
+    ${data.isProperName ? `<span class="word-popover__proper-badge">Имя собственное</span>` : ''}
     ${data.formNote ? `<div class="word-popover__form-note">${escapeHtml(data.formNote)}</div>` : ''}
 
     <div class="word-popover__body" data-pop-action="expand" title="Нажмите ещё раз на слово или сюда для подробного разбора">
@@ -655,7 +704,11 @@ function renderCompactPopover(popover) {
         : quickLoading
           ? `<div class="word-popover__inline-loading"><span class="inline-spinner" aria-hidden="true"></span><span>Переводим...</span></div>`
           : `<div class="word-popover__translation">Перевод не найден</div>`}
-      ${altTranslations.length > 0 ? `<div class="word-popover__alt">${escapeHtml(altTranslations.join(', '))}</div>` : ''}
+      ${altTranslations.length > 0
+        ? `<div class="word-popover__alt">${escapeHtml(altTranslations.join(', '))}</div>`
+        : data.shortGloss
+          ? `<div class="word-popover__gloss">${escapeHtml(data.shortGloss)}</div>`
+          : ''}
     </div>
 
     ${renderPopoverSentenceBlock()}
@@ -750,11 +803,15 @@ function applyExpandedWidth(popover) {
 }
 
 function renderTabsMarkup(tabs) {
+  const aiKey = getCurrentAiKey();
+  const aiReady = Boolean(
+    aiSessionCache.has(aiKey) || (aiState.data && aiState.forKey === aiKey)
+  );
   return tabs
     .map(
       (t) => `
       <button type="button" class="drawer-tab ${activeTab === t.id ? 'is-active' : ''}" data-pop-tab="${t.id}" role="tab">
-        ${escapeHtml(t.label)}${t.count ? `<span class="drawer-tab__count">${t.count}</span>` : ''}
+        ${escapeHtml(t.label)}${t.count ? `<span class="drawer-tab__count">${t.count}</span>` : ''}${t.id === 'ai' && aiReady ? `<span class="drawer-tab__dot" title="AI-разбор готов"></span>` : ''}
       </button>
     `
     )
@@ -803,6 +860,16 @@ function updateExpandedInPlace(popover) {
     }
     if (ipaEl && !ipaEl.textContent) {
       ipaEl.textContent = ipaText;
+    }
+  }
+
+  if (data.isProperName) {
+    const subRow = popover.querySelector('.word-popover__exp-sub');
+    if (subRow && !subRow.querySelector('.word-popover__proper-badge')) {
+      const badge = document.createElement('span');
+      badge.className = 'word-popover__proper-badge';
+      badge.textContent = 'Имя собственное';
+      subRow.appendChild(badge);
     }
   }
 
@@ -869,6 +936,7 @@ function renderExpandedPopover(popover) {
       <div class="word-popover__exp-sub">
         <span class="word-popover__exp-tr">${escapeHtml(quickTr)}</span>
         ${ipaText ? `<span class="word-popover__exp-ipa">${escapeHtml(ipaText)}</span>` : ''}
+        ${data.isProperName ? `<span class="word-popover__proper-badge">Имя собственное</span>` : ''}
         ${data.formNote ? `<span class="form-badge">${escapeHtml(data.formNote)}</span>` : ''}
       </div>
     </div>
@@ -1457,7 +1525,7 @@ function renderAiTabHTML() {
   `;
 }
 
-async function runAiExplanation() {
+async function runAiExplanation({ background = false } = {}) {
   const settings = getSettings();
   const word = currentContext.word;
   const sentence = currentContext.sentence || `Example using the word "${word}".`;
@@ -1465,7 +1533,9 @@ async function runAiExplanation() {
   const seq = lookupSeq;
 
   aiState = { loading: true, data: null, error: null, forKey: aiKey };
-  updateExpandedBodyOnly();
+  if (!background && activeState === 'expanded' && activeTab === 'ai') {
+    updateExpandedBodyOnly();
+  }
 
   try {
     const res = await explainWordWithAI(word, sentence, settings);
@@ -1481,8 +1551,15 @@ async function runAiExplanation() {
       forKey: aiKey,
     };
   }
-  if (activeState === 'expanded' && activeTab === 'ai') {
-    updateExpandedBodyOnly();
+  if (activeState === 'expanded') {
+    const popover = document.getElementById('word-popover');
+    const tabsEl = popover?.querySelector('.drawer-tabs');
+    if (tabsEl && activeWordData) {
+      tabsEl.innerHTML = renderTabsMarkup(getVisibleTabs(activeWordData));
+    }
+    if (activeTab === 'ai') {
+      updateExpandedBodyOnly();
+    }
   }
 }
 
@@ -1725,6 +1802,40 @@ function positionPopover(popover, anchorEl, expanded = false) {
   popover.style.setProperty('--arrow-left', `${Math.round(arrowLeft)}px`);
 
   return { placeAbove, left: finalLeft, top: finalTop, width: popW, height: popH };
+}
+
+/**
+ * Quick-save a word directly from the right-click context menu.
+ */
+export async function quickSaveWordFromContext(rawWord, sentence = '', book = null) {
+  const clean = normalizeWord(rawWord);
+  if (!clean) return;
+  try {
+    const morph = safeAnalyzeForm(rawWord);
+    const quick = safeQuickWordSync(rawWord);
+    const data = quick && quick.quickTranslation
+      ? enrichLookupData(quick, morph, rawWord)
+      : enrichLookupData(await lookupWord(rawWord, sentence).catch(() => ({})), morph, rawWord);
+    const lemma = data.lemma || morph.lemma || clean;
+    await saveVocabItem({
+      word: String(rawWord).trim(),
+      lemma,
+      forms: [clean, lemma],
+      translation: data.quickTranslation || '',
+      phonetic: data.phonetic || data.phonetics?.us || '',
+      audioUrl: data.audioUrl || null,
+      partOfSpeech: data.partOfSpeechPrimary || data.meanings?.[0]?.partOfSpeech || '',
+      formNote: data.formNote || '',
+      contextSentence: String(sentence || '').trim(),
+      contextTranslation: '',
+      bookId: book?.id || null,
+      bookTitle: book?.title || '',
+      examples: (data.examples || []).slice(0, 3),
+    });
+    showToast(`«${String(rawWord).trim()}» добавлено в словарь`, 'success');
+  } catch {
+    showToast('Не удалось сохранить слово', 'error');
+  }
 }
 
 /* =========================================================================

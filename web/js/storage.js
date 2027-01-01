@@ -246,6 +246,36 @@ export async function updateBookProgress(bookId, progress = {}) {
   return book;
 }
 
+/**
+ * Update a book's editable metadata fields (`title`, `author`, `coverColor`, `coverImage`),
+ * persist via `saveBook()`, broadcast `folio:books-changed`, and return the updated book.
+ */
+export async function updateBookMetadata(
+  bookId,
+  { title, author, coverColor, coverImage } = {}
+) {
+  const book = await getBook(bookId);
+  if (!book) return null;
+
+  if (title !== undefined) {
+    const cleanTitle = String(title).trim();
+    if (cleanTitle) {
+      book.title = cleanTitle;
+    }
+  }
+  if (author !== undefined) {
+    book.author = String(author).trim();
+  }
+  if (coverColor !== undefined) {
+    book.coverColor = coverColor || book.coverColor;
+  }
+  if (coverImage !== undefined) {
+    book.coverImage = coverImage || null;
+  }
+
+  return saveBook(book);
+}
+
 export async function addBookmark(bookId, bookmark = {}) {
   const book = await getBook(bookId);
   if (!book) return null;

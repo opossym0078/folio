@@ -27,8 +27,23 @@ from typing import Any
 import httpx
 
 FREE_DICT_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/{word}"
+DATAMUSE_URL = "https://api.datamuse.com/words"
 GOOGLE_GTX_URL = "https://translate.googleapis.com/translate_a/single"
 MYMEMORY_URL = "https://api.mymemory.translated.net/get"
+
+DATAMUSE_POS_MAP: dict[str, str] = {
+    "n": "noun",
+    "v": "verb",
+    "adj": "adjective",
+    "adv": "adverb",
+    "u": "noun",
+}
+
+PROPER_NAME_DEF_RE = re.compile(
+    r"\b(?:given name|female given name|male given name|surname|family name|"
+    r"proper noun|city in|town in|country in|river in|character in)\b",
+    re.IGNORECASE,
+)
 GEMINI_URL_TMPL = (
     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 )
@@ -631,18 +646,101 @@ def _extract_phonetics(entries: list[dict[str, Any]]) -> tuple[str, dict[str, st
     return main_phonetic, {"us": us_phonetic, "uk": uk_phonetic}, audio_url
 
 
+async def _fetch_datamuse(
+    client: httpx.AsyncClient,
+    words: list[str],
+) -> tuple[str, list[tuple[str, str]]]:
+    """Fallback lookup via Datamuse API for IPA pronunciation and definitions."""
+    seen: list[str] = []
+    for w in words:
+        wl = (w or "").strip().lower()
+        if wl and wl not in seen:
+            seen.append(wl)
+
+    found_ipa = ""
+    found_defs: list[tuple[str, str]] = []
+
+    for w in seen:
+        try:
+            resp = await client.get(
+                DATAMUSE_URL,
+                params={"sp": w, "md": "rd", "ipa": "1", "max": "1"},
+            )
+            if resp.status_code != 200:
+                continue
+            payload = resp.json()
+            if not isinstance(payload, list) or not payload:
+                continue
+            item = payload[0]
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("word") or "").lower() != w:
+                continue
+
+            if not found_ipa:
+                for tag in item.get("tags") or []:
+                    if isinstance(tag, str) and tag.startswith("ipa_pron:"):
+                        raw_ipa = tag[len("ipa_pron:") :].strip().strip("/")
+                        if raw_ipa:
+                            raw_ipa = raw_ipa.replace("ɫ", "l")
+                            found_ipa = f"/{raw_ipa}/"
+                            break
+
+            if not found_defs:
+                for raw_def in (item.get("defs") or [])[:4]:
+                    if not isinstance(raw_def, str):
+                        continue
+                    if "\t" in raw_def:
+                        pos_code, def_text = raw_def.split("\t", 1)
+                        pos_full = DATAMUSE_POS_MAP.get(pos_code.strip().lower(), "noun")
+                    else:
+                        pos_full = "noun"
+                        def_text = raw_def
+                    def_text = re.sub(r"^\([^)]+\)\s*", "", def_text.strip()).strip()
+                    if def_text:
+                        found_defs.append((pos_full, def_text))
+
+            if found_ipa and found_defs:
+                break
+        except Exception:
+            continue
+
+    return found_ipa, found_defs
+
+
+def _make_short_gloss(raw_ru: str, max_len: int = 95) -> str:
+    text = re.sub(r"\s+", " ", (raw_ru or "")).strip()
+    if not text:
+        return ""
+    if len(text) <= max_len:
+        return text.rstrip(".")
+    # Try cutting cleanly at sentence or clause boundary
+    cut = text[:max_len]
+    for sep in (". ", "; ", ", "):
+        idx = cut.rfind(sep)
+        if idx >= 35:
+            return cut[:idx].rstrip(".,; ")
+    sp = cut.rfind(" ")
+    if sp >= 35:
+        cut = cut[:sp]
+    return cut.rstrip(".,; ") + "…"
+
+
 async def lookup_word(
     word: str,
     context: str = "",
     *,
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Look up an English word via Free Dictionary API + Google Translate + MyMemory."""
+    """Look up an English word via Free Dictionary API + Datamuse + Google Translate + MyMemory."""
     clean = normalize_word(word)
     if not clean:
         raise ValueError("Word must contain at least one alphanumeric character.")
 
-    cache_key = f"lookup:v1:{clean}"
+    raw_alpha = re.sub(r"^[^A-Za-z]+|[^A-Za-z]+$", "", word.strip())
+    starts_upper = bool(raw_alpha and raw_alpha[0].isupper() and not raw_alpha.isupper())
+
+    cache_key = f"lookup:v2:{clean}:{'cap' if starts_upper else 'low'}"
     cache = get_cache()
     cached = cache.get(cache_key)
     if isinstance(cached, dict):
@@ -704,6 +802,14 @@ async def lookup_word(
 
         phonetic, phonetics, audio_url = _extract_phonetics(dict_entries)
 
+        # Datamuse fallback whenever Free Dictionary returned 404 or missed IPA
+        dm_defs: list[tuple[str, str]] = []
+        if not dict_entries or not phonetic:
+            dm_ipa, dm_defs = await _fetch_datamuse(client, [clean, matched_lemma])
+            if not phonetic and dm_ipa:
+                phonetic = dm_ipa
+                phonetics = {"us": dm_ipa, "uk": dm_ipa}
+
         # Merge meanings by partOfSpeech
         meanings_by_pos: dict[str, dict[str, Any]] = {}
         pos_order: list[str] = []
@@ -758,7 +864,25 @@ async def lookup_word(
                         if a and a not in bucket["antonyms"] and len(bucket["antonyms"]) < 10:
                             bucket["antonyms"].append(a)
 
-        # If Free Dictionary API returned nothing, synthesize meanings from Google Translate `bd`
+        # Populate meanings from Datamuse definitions when Free Dictionary had none
+        if not pos_order and dm_defs:
+            for pos, en_def in dm_defs:
+                if pos not in meanings_by_pos:
+                    pos_order.append(pos)
+                    meanings_by_pos[pos] = {
+                        "partOfSpeech": pos,
+                        "partOfSpeechRu": POS_RU_MAP.get(pos, pos),
+                        "translations": list(pos_translations.get(pos, [])),
+                        "definitions": [],
+                        "synonyms": [],
+                        "antonyms": [],
+                    }
+                if len(meanings_by_pos[pos]["definitions"]) < 4:
+                    meanings_by_pos[pos]["definitions"].append(
+                        {"en": en_def, "ru": "", "exampleEn": "", "exampleRu": ""}
+                    )
+
+        # If both Free Dictionary & Datamuse returned no defs, synthesize from Google Translate `bd`
         if not pos_order and pos_translations:
             for pos, terms in pos_translations.items():
                 pos_order.append(pos)
@@ -821,6 +945,21 @@ async def lookup_word(
         if meanings and not meanings[0]["translations"] and quick_translation:
             meanings[0]["translations"] = [quick_translation]
 
+        # Build concise Russian shortGloss and detect proper names
+        all_en_defs = [
+            d["en"] for m in meanings for d in m["definitions"] if d.get("en")
+        ]
+        all_ru_defs = [
+            d["ru"] for m in meanings for d in m["definitions"] if d.get("ru")
+        ]
+        short_gloss = _make_short_gloss(all_ru_defs[0]) if all_ru_defs else ""
+
+        def_indicates_proper = any(PROPER_NAME_DEF_RE.search(en_d) for en_d in all_en_defs)
+        is_proper_name = bool(
+            (def_indicates_proper and (starts_upper or not dict_entries))
+            or (starts_upper and not dict_entries and not pos_translations)
+        )
+
         result: dict[str, Any] = {
             "query": word.strip(),
             "lemma": matched_lemma,
@@ -828,6 +967,8 @@ async def lookup_word(
             "phonetics": phonetics,
             "audioUrl": audio_url,
             "quickTranslation": quick_translation,
+            "shortGloss": short_gloss,
+            "isProperName": is_proper_name,
             "partOfSpeechPrimary": meanings[0]["partOfSpeech"] if meanings else "",
             "meanings": meanings,
             "examples": examples_summary,

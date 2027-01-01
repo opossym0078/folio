@@ -495,6 +495,67 @@ class TestDictionaryAndTTS(unittest.TestCase):
         self.assertEqual(second["query"], "Went")
         self.assertEqual(second["lemma"], "go")
 
+    def test_lookup_word_datamuse_fallback_short_gloss_and_proper_name(self) -> None:
+        def dm_handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "api.dictionaryapi.dev" in url:
+                return httpx.Response(404, json={"title": "No Definitions Found"})
+            if "api.datamuse.com" in url:
+                sp = request.url.params.get("sp", "")
+                if sp == "heiresses":
+                    return httpx.Response(
+                        200,
+                        json=[
+                            {
+                                "word": "heiresses",
+                                "tags": ["ipa_pron:ˈɛrʌsɪz"],
+                                "defs": ["n\tA woman who inherits property or rank."],
+                            }
+                        ],
+                    )
+                if sp == "hermia":
+                    return httpx.Response(
+                        200,
+                        json=[
+                            {
+                                "word": "hermia",
+                                "tags": ["ipa_pron:hˈɝmiʌ"],
+                                "defs": ["n\tA female given name."],
+                            }
+                        ],
+                    )
+                return httpx.Response(200, json=[])
+            if "translate.googleapis.com" in url:
+                q = request.url.params.get("q", "")
+                mapping = {
+                    "heiresses": "наследницы",
+                    "heiress": "наследница",
+                    "hermia": "Гермия",
+                    "A woman who inherits property or rank.": "Женщина, наследующая имущество или титул.",
+                    "A female given name.": "Женское имя.",
+                }
+                return httpx.Response(200, json=[[[mapping.get(q, f"RU:{q}"), q]]])
+            return httpx.Response(404)
+
+        async def run() -> tuple[dict, dict]:
+            transport = httpx.MockTransport(dm_handler)
+            async with httpx.AsyncClient(transport=transport) as client:
+                with patch.object(dictionary, "get_cache", return_value=self.test_cache):
+                    r_heiresses = await dictionary.lookup_word("heiresses", client=client)
+                    r_hermia = await dictionary.lookup_word("Hermia", client=client)
+            return r_heiresses, r_hermia
+
+        r_heiresses, r_hermia = asyncio.run(run())
+        self.assertEqual(r_heiresses["phonetic"], "/ˈɛrʌsɪz/")
+        self.assertEqual(r_heiresses["quickTranslation"], "наследницы")
+        self.assertEqual(r_heiresses["shortGloss"], "Женщина, наследующая имущество или титул")
+        self.assertFalse(r_heiresses["isProperName"])
+
+        self.assertEqual(r_hermia["phonetic"], "/hˈɝmiʌ/")
+        self.assertEqual(r_hermia["quickTranslation"], "Гермия")
+        self.assertEqual(r_hermia["shortGloss"], "Женское имя")
+        self.assertTrue(r_hermia["isProperName"])
+
     def test_translate_mymemory_fallback(self) -> None:
         def fallback_handler(request: httpx.Request) -> httpx.Response:
             if "translate.googleapis.com" in str(request.url):
